@@ -1,0 +1,24 @@
+# desk-ui.service — the Polymarket chart UI (app/serve.py), the trading server.
+# Installed by deploy/install.sh, which replaces __USER__, __DESK__, __CACHE__ and __PORT__.
+# Binds to loopback only: Caddy (deploy/Caddyfile) is the public face, with HTTPS and a password.
+[Unit]
+Description=Desk trading UI (Polymarket chart)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__DESK__
+ExecStart=/usr/bin/python3 __DESK__/app/serve.py --host 127.0.0.1 --port __PORT__ --cache-dir __CACHE__
+Restart=always
+RestartSec=5
+Nice=10
+MemoryMax=1G
+NoNewPrivileges=true
+ProtectSystem=strict
+EnvironmentFile=-__DESK__/.env
+ReadWritePaths=__CACHE__ __HOME__/.polybot
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

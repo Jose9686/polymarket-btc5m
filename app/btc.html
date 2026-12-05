@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#131722">
+<!-- home-screen app: the manifest is fetched with the login (crossorigin), or Caddy's login would block it -->
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BTC window">
+<title>BTC 5m window</title>
+<link rel="stylesheet" href="css/polychart.css">
+<link rel="stylesheet" href="css/btcview.css">
+</head>
+<body class="bv simple">
+<header class="bv-top">
+  <select id="coin" title="Coin"><option value="btc">BTC</option><option value="eth">ETH</option><option value="sol">SOL</option><option value="xrp">XRP</option></select>
+  <div class="ivs" role="tablist" aria-label="Window length"><button id="iv-5m" class="on">5m</button><button id="iv-15m">15m</button></div>
+  <div class="bv-title"><b id="title">Bitcoin 5m</b><span id="win" class="muted">—</span></div>
+  <div class="grow"></div>
+  <div class="tabs" role="tablist"><button id="tab-chart" class="on" role="tab">Chart</button><button id="tab-odds" role="tab">Odds</button><button id="tab-rec" role="tab">Record</button><button id="tab-jrn" role="tab">Journal</button></div>
+  <div id="cd" class="cd" title="Time left in the window">—</div>
+  <button id="keybtn" class="tbtn small" title="What everything on this page means">Key</button>
+  <button id="acctbtn" class="tbtn small" title="Your Polymarket US account: positions, balance and trading settings">🔑</button>
+  <button id="details" class="tbtn small" title="Show every number">Details</button>
+  <a id="full" class="tbtn small" href="index.html" title="The full Polymarket chart for this window">Full chart</a>
+</header>
+
+<section id="banner" class="bv-banner wait" title="What the paper trader's rule says right now. Unproven: no verdict yet.">
+  <div class="bn-main"><b id="bn-text">WAIT</b><span id="bn-sub"></span></div>
+  <div class="bn-right"><div id="bn-cd" class="bn-cd">—</div><div id="utc" class="lat">UTC —</div><div id="lat" class="lat" title="How old the newest data is">—</div></div>
+</section>
+
+<section class="bv-px" title="Live BTC price. Big: Chainlink, the feed polymarket.com settles on (from Polymarket's own live socket, straight to this phone). Small: Coinbase trades, which usually move first.">
+  <div class="px-main"><b id="px-big">—</b><span id="px-dist"></span></div>
+  <div class="px-side"><span id="px-win" title="The side the model gives the better chance of winning, from the price, the strike, volatility and time left. An estimate, not a promise.">Likely —</span><span id="px-cb">Coinbase —</span><span id="px-lag"></span></div>
+  <div id="px-fc" class="px-fc" hidden title="The model's call for the whole window as it stood at the open, and for the next window before it opens. Both are written down and scored in the Record tab. The next window starts from its own strike, so its call is close to a coin flip, and the page says so."></div>
+  <div id="px-pat" class="px-pat" hidden title="A chart pattern that completed in this window (15-second bars). It only moves the Likely % after at least 100 scored windows show it adds something the model doesn't already know. Record tab has its score."></div>
+  <div id="px-kal" class="px-kal" hidden title="Kalshi's 15-minute market and your app (Polymarket US) both settle on the 60-second average of CF Benchmarks BRTI, so they share one strike. polymarket.com uses Chainlink, a few dollars apart."></div>
+</section>
+
+<section class="bv-mine" id="mine">
+  <button id="mine-btn" class="tbtn small" title="Tell the page what you bought, and the banner says when to sell">I'm in</button>
+  <div id="mine-form" class="mine-form" hidden>
+    <button id="mine-up" class="tbtn small up">UP</button><button id="mine-dn" class="tbtn small down">DOWN</button>
+    <label>at <input id="mine-px" type="number" inputmode="decimal" min="1" max="99" step="1" placeholder="¢"> ¢</label>
+    <button id="mine-cancel" class="tbtn small">×</button>
+  </div>
+  <span id="mine-info" class="mine-info"></span>
+</section>
+
+<section class="bv-sides">
+  <div id="side-up" class="side up"><div class="sn">UP</div><div class="sv"><b id="up-ask">—</b><span id="up-fair">fair —</span></div><div id="up-edge" class="se">—</div></div>
+  <div id="side-down" class="side down"><div class="sn">DOWN</div><div class="sv"><b id="dn-ask">—</b><span id="dn-fair">fair —</span></div><div id="dn-edge" class="se">—</div></div>
+  <a id="whale-link" class="whale-link" href="whales.html" title="Open the whale page: every big trade this window, explained"><div id="whale-meter" class="whale-meter" title="Big trades (whales, $500 or more) on polymarket.com this window, by the side they favour. Tap for the whale page. Information only: Auto does not use it. Tested 2026-12-01 on 1,203 windows: whales won about as often as the price they paid, so this is not a buy signal.">🐋 —</div><div id="btcx-meter" class="whale-meter" hidden title="Big trades of Bitcoin itself on the exchanges (Coinbase, Kraken, Bybit, Deribit, Binance, OKX) this window. Buy = someone paid up to buy now. Information only: untested, Auto does not use it."></div></a>
+  <script type="module" src="js/btcwhaleline.js"></script>
+  <script>document.getElementById('whale-link').href = 'whales.html' + location.search;</script>
+</section>
+
+<section class="bv-trade" id="trade" title="Buy and sell on your Polymarket US account. Every tap shows a confirm first.">
+  <div class="tr-row tr-presets" id="tr-presets">
+    <button class="tbtn small tr-p" data-usd="1">$1</button><button class="tbtn small tr-p" data-usd="2">$2</button><button class="tbtn small tr-p" data-usd="5">$5</button><button class="tbtn small tr-p" data-usd="10">$10</button><button class="tbtn small tr-p" data-usd="15">$15</button><button class="tbtn small tr-p" data-usd="20">$20</button><button class="tbtn small tr-p" data-usd="25">$25</button><button class="tbtn small tr-p" data-usd="30">$30</button><button class="tbtn small tr-p" data-usd="50">$50</button>
+    <label class="tr-usd">$<input id="tr-usd" type="number" inputmode="decimal" min="1" step="1" value="5" title="Or type any amount"></label>
+  </div>
+  <div class="tr-row">
+    <button id="tr-buy-up" class="tbtn tr-b up">BUY UP</button>
+    <button id="tr-buy-dn" class="tbtn tr-b down">BUY DOWN</button>
+  </div>
+  <div class="tr-row" id="tr-mkt-row">
+    <button id="tr-mkt-up" class="tbtn tr-b up tr-m" title="Buy Up at the best price now, no model cap">BUY UP MKT</button>
+    <button id="tr-mkt-dn" class="tbtn tr-b down tr-m" title="Buy Down at the best price now, no model cap">BUY DOWN MKT</button>
+  </div>
+  <div class="tr-row">
+    <button id="tr-sell-usd" class="tbtn small tr-s tr-su">SELL $5</button>
+    <button class="tbtn small tr-s" data-pct="25">25%</button><button class="tbtn small tr-s" data-pct="50">50%</button><button class="tbtn small tr-s" data-pct="100">All</button><button id="tr-sell-mkt" class="tbtn small tr-s tr-sm" title="Sell everything at the best bids now, no sell floor">ALL MKT</button><button id="tr-sell-pf" class="tbtn small tr-pf" title="Sell at a profit: waits until the bid pays more than you paid plus fees, rides it up, and sells when it turns down. Tap again to cancel.">PROFIT</button>
+    <span id="tr-live" class="tr-live off">trading OFF</span>
+  </div>
+  <div class="tr-row tr-mgbar">
+    <button id="mg-toggle" class="tbtn small" title="Martingale sizing: after a loss the next Buy stakes enough to win back the cycle plus your target">Martingale: off</button>
+    <button id="srv-auto-stop" class="tbtn mg-stop" hidden title="The server's Auto is trading on its own. Tap to switch it off at once, on every phone.">AUTO IS ON: tap to STOP</button>
+    <span id="mg-status" class="tr-mgst"></span>
+  </div>
+  <div id="mg-panel" class="tr-mg" hidden>
+    <div class="tr-row">
+      <label title="The first bet of every window, in dollars. Later bets in the same window size themselves to win back what the window would lose plus your profit goal, up to Max stake.">Starting bid $<input id="mg-start" type="number" inputmode="decimal" min="1" step="1"></label>
+      <label title="Auto only: when the advisor's edge over the price is 5 pts or more after its error margin and the fee, the first bet is the starting bid times this.">Sure bet ×<input id="mg-sure" type="number" inputmode="decimal" min="1" max="10" step="0.5"></label>
+      <label title="The PROFIT a recovery bet aims for if it wins, not the bet size. The first bet is the Starting bid. $0.01 = small recoveries; $10 at 80c means recovery bets near $48.">Profit goal per window $<input id="mg-target" type="number" inputmode="decimal" min="0.01" step="0.01"></label>
+      <label>Max steps <input id="mg-steps" type="number" inputmode="numeric" min="1" max="30" step="1"></label>
+      <label>Max stake $<input id="mg-max" type="number" inputmode="decimal" min="1" step="1"></label>
+      <label title="Server Auto: the favourite bet on a side that already wins your goal. 0 = no extra bets.">Extra bet $<input id="mg-xbet" type="number" inputmode="decimal" min="0" step="1"></label>
+      <label title="Server Auto: seconds between bets in one window.">Wait s<input id="mg-gap" type="number" inputmode="decimal" min="0" max="60" step="1"></label>
+      <label title="Server Auto: a switch waits until the other side has stayed at 55c or more for this many seconds (75c switches at once). 0 = off.">Hold s<input id="mg-dwell" type="number" inputmode="decimal" min="0" max="60" step="1"></label>
+    </div>
+    <div class="tr-row" title="Size by balance: at the start of every window the server sets Starting bid, Profit goal, Max stake and Extra bet to these percents of your Polymarket balance, and the dollar boxes above show the result. An empty box keeps its dollars.">
+      <button id="mg-pct" class="tbtn small">Size by balance: …</button>
+      <label>Start %<input id="mg-startp" type="number" inputmode="decimal" min="0" max="100" step="0.1"></label>
+      <label>Goal %<input id="mg-goalp" type="number" inputmode="decimal" min="0" max="100" step="0.1"></label>
+      <label>Max %<input id="mg-maxp" type="number" inputmode="decimal" min="0" max="100" step="1"></label>
+      <label>Extra %<input id="mg-xbetp" type="number" inputmode="decimal" min="0" max="100" step="0.1"></label>
+      <span id="mg-pct-info" class="muted"></span>
+    </div>
+    <div class="tr-row">
+      <label class="mg-real"><input id="mg-auto" type="checkbox"> Auto (advisor picks the entry; real orders when Real money is ticked)</label>
+      <button id="mg-stop" class="tbtn mg-stop" hidden>STOP AUTO</button>
+      <button id="s2-live" class="tbtn small" title="S2 real (server): 2:00-4:30 into each window, when BTC is 15+ bps from the target and that side costs 95-98c, buy it for $2 and hold. Only windows with no other bet. Stops for the day after $10 lost or 3 losing bets. Tap to turn it OFF at once.">S2 real $2: …</button>
+      <span id="ca-row" class="ca-row"><button id="ca-live" class="tbtn small" title="Other coins Auto (server, the Kalshi trader's rule): in minutes 5-12 of each 15-minute window, when the coin is at least 2 volatility steps from the target and that side costs 92-97c, buy it for $2 and hold. One bet a window per coin. Stops after $10 lost or 3 losing bets in a day. Each coin also needs its own switch.">Other coins: …</button><button class="tbtn small ca-mk" data-coin="eth">ETH: …</button><button class="tbtn small ca-mk" data-coin="sol">SOL: …</button><button class="tbtn small ca-mk" data-coin="xrp">XRP: …</button><button class="tbtn small ca-mk" data-coin="gold">GOLD: …</button><button class="tbtn small ca-mk" data-coin="silver">SILVER: …</button><button class="tbtn small ca-mk" data-coin="wti">WTI: …</button></span>
+      <button id="mg-late" class="tbtn small" title="Server Auto: from 1:00 to 4:30 into each window, buy the side BTC is clearly ahead on when it costs 95-98c. One bet a window at your starting bid; 3 losses in a day stop it until midnight.">Favourite from 1:00: …</button>
+      <button id="mg-fast75" class="tbtn small" title="Server Auto: when the other side reaches 70c and BTC has crossed the target toward it, switch at once (no wait, no hold, no chop pause). Replay: about even to slightly better.">Instant switch 75¢: …</button>
+      <button id="mg-tune" class="tbtn small" title="Server Auto: every 5 windows, replay the last 20 windows with Wait 2-10 s and Hold 0-15 s and save the pair that made the most into the Wait s and Hold s boxes. the owner 2026-11-28. The replay test found it about even with fixed 5/7.">Auto-tune Wait/Hold: …</button>
+      <button id="mg-chopsell" class="tbtn small" title="Server Auto: when BTC starts crossing the target back and forth (chop pause) and the window holds more than the first bet on one side, sell that extra back so both sides end about the same, then wait for a direction. the owner 2026-11-25 05:11Z. The replay found sell-on-chop lost overall.">Sell on chop: …</button>
+      <button id="mg-inst62" class="tbtn small" title="Server Auto: the first bet of a window goes on the side that reaches 62c (only while it is 62-65c, limit 66c), even when the market is choppy. LOST in the replay (+$389 vs +$963, 12 windows lost $50 or more).">Instant bet 62¢: …</button>
+      <button id="mg-inst62t" class="tbtn small" title="62c instant bet only after a quiet, one-way hour: the last hour (8+ windows recorded) crossed the target 153 times or fewer, one side won 7+ windows, and the bet is on that side. the owner 2026-11-28. Replay: 62c always on -$1,470, off -$194, this gate +$128 over 645 windows.">62¢ only in a trend: …</button>
+      <button id="mg-overbuy" class="tbtn small" title="When the switch side is running (its ask slope over the last 2 s of ticks, projected 1.2 s, is 1c+), size the switch as if it fills at that predicted price (cap +8c) and buy at today's ask: a cheaper fill leaves extra shares, sold back in thirds down to the goal as it rises. the owner 2026-12-01. Replay: -$48.69 vs +$7.40 for one buy alone over 1195 windows.">Buy extra when fast: …</button>
+      <button id="mg-chopwin" class="tbtn small" title="Once BTC has crossed the target 3 times in the whole window (the slow saw the 60 s pause misses), sell the held side and bet no more that window. the owner 2026-12-01. Replay: -$129 vs not selling over 1195 windows, but $50+ losing windows 4 -> 1.">Sell out after 3 crossings: …</button>
+      <button id="mg-cap80" class="tbtn small" title="Recovery switches and the 75c re-entry only buy at 80c or less: no switch past 80c and no retry above 80c. the owner 2026-12-01.">Switch only up to 80¢: …</button>
+      <button id="mg-latehalf" class="tbtn small" title="The Favourite from 1:00 bet is half the starting bet. the owner 2026-12-01.">Favourite at half: …</button>
+      <button id="mg-spike" class="tbtn small" title="Switch at once, up to 75c, when the favourite runs 2.5c a second or faster and BTC is not chopping. the owner 2026-12-01.">Spike switch: …</button>
+      <button id="mg-befirst" class="tbtn small" title="A switch is sized to break even; more goes in for profit once our side is 85c+ and BTC 1 sd past the target. the owner 2026-12-01.">Break even first: …</button>
+      <button id="mg-rebal" class="tbtn small" title="After a switch: buys a little if the window would not break even, sells the extra if it has too much. the owner 2026-12-01.">Break-even bot: …</button>
+      <button id="mg-inst62p" class="tbtn small" title="The 62c first bet only if the window before had under 3 crossings and the last 5 under 10. the owner 2026-12-01.">62c after calm: …</button>
+      <button id="mg-wodsize" class="tbtn small" title="The first bet is 1% of the balance, 0.25% once the window-of-doom score reaches 70. the owner 2026-12-01.">WOD sizing: …</button>
+      <button id="mg-plock" class="tbtn small" title="Stops new windows for the day when P&amp;L falls back to the floor: up $50 = floor $20, up $100 = $80, up $120 = $100, then every +$20 raises it $20. the owner 2026-12-01.">Profit lock: …</button>
+      <button id="mg-fastadapt" class="tbtn small" title="The instant switch price moves between 65c (calm last 5 windows) and 75c (choppy). Switches only, not the first bet. the owner 2026-12-01.">Adaptive switch: …</button>
+      <button id="mg-advtick" class="tbtn small" title="The advisor's win chance counts the minute in progress from every BTC tick, so a crossing or reversal counts at once. Logged every second for replays. the owner 2026-12-02.">Advisor reads every tick: …</button>
+      <button id="mg-spikesell" class="tbtn small" title="If the other side jumps 20c+ in 3 s past the switch cap, so no switch can buy it, sell the side we hold at the bid. Once a window. the owner 2026-12-02.">Spike sell: …</button>
+      <button id="mg-latechop" class="tbtn small" title="Skip the late favourite bet when the last 5 windows crossed the target 28+ times. Replay: lost money at every level, so OFF by default. the owner 2026-12-02.">Favourite chop skip: …</button>
+      <button id="mg-skipmid" class="tbtn small" title="The advisor's first bet is skipped when its side costs 60-70c (the review: -$10.60 there, Nov 30-Dec 2). the owner 2026-12-02.">No first bet 60-70¢: …</button>
+      <button id="mg-ystop" class="tbtn small" title="Auto, late and taps stop buying for the day once today's loss reaches half of yesterday's profit (at least $10, never looser than the Daily loss box). S2 is separate. Yesterday flat or red: the Daily loss box. the owner 2026-12-02.">Stop at half of yesterday: …</button>
+      <button id="mg-latewide" class="tbtn small" title="The late favourite also buys from 70c (not only 95-98c) when that side has led the whole last 30 s at 55c+ and 80% of the window. Replay: worse after fees, so OFF. the owner 2026-12-02.">Favourite from 70¢: …</button>
+      <button id="mg-lateany" class="tbtn small" title="From 4:00 the favourite bet buys the side martingale Auto holds, at any price up to 98c (no lead or price band). 6-month replay: under 90c it loses after fees, so OFF. the owner 2026-12-02.">Favourite after 4:00, any price: …</button>
+      <button id="s2-any" class="tbtn small" title="S2 enters at any time in the window on the side martingale Auto holds, at any price up to 98c, instead of 95-98c with a 15 bps lead. OFF until the replay says otherwise. the owner 2026-12-02.">S2 any time, any price: …</button>
+      <button id="mg-paper" class="tbtn small" title="Auto and S2 run every rule on the server, but each order is filled on paper at the live book's prices (journal book: paper). Nothing is sent to Polymarket. the owner 2026-12-02: &quot;let's paper trade from now on&quot;.">PAPER: …</button>
+      <button id="mg-toend" class="tbtn small" title="Server Auto: keep betting until 5 s before the window closes (OFF = advisor stops at 4:00, favourite at 4:30). The model was fitted up to 4:00 only.">Trade to end: …</button>
+      <label class="mg-real"><input id="mg-real" type="checkbox"> Real money</label>
+      <button id="mg-reset" class="tbtn small">Reset cycle</button>
+      <span id="mg-totals" class="muted"></span>
+    </div>
+    <details class="adv-more"><summary>ⓘ</summary><p class="muted">Martingale does not change the odds: each bet loses the same few % on average, and a long losing run ends the cycle at your cap. Backtest: research/btc5m_martingale_2026-11-19.md. Paper bets until you tick Real money; real orders also need trading ON (🔑).</p></details>
+    <div id="mg-log" class="tr-mglog"></div>
+  </div>
+  <div class="tr-row tr-lockrow"><div id="tr-lock" class="tr-lock" hidden></div>
+    <button id="budget-reset" class="tbtn small" hidden title="Start the daily loss budget again from $0 now. Bets already settled today stay in the history; they stop counting toward the lock. Midnight Chicago still resets it too.">Reset budget</button></div>
+  <div class="tr-row tr-pkrow"><button id="tr-fade" class="tbtn small tr-fade" disabled title="Buys against a confirmed peak or dip, then sells like the backtest">FADE PEAK / DIP</button><span id="tr-peak" class="tr-peak"></span></div>
+  <div id="tr-msg" class="tr-msg" hidden></div>
+  <div id="tr-pos" class="tr-pos">—</div>
+</section>
+
+<section class="bv-adv bv-rcv" id="rcv" title="Same-window recovery: what this window has made or lost on Polymarket US, and what it would take on Up or Down to end the window at +$0.01. Advice only: you trade with your own buttons.">
+  <div class="adv-head"><b>Recovery</b><span id="rcv-status" class="adv-mode">—</span></div>
+  <div id="rcv-sum" class="adv-sum">—</div>
+  <details class="adv-more"><summary>details</summary>
+  <div class="adv-grid">
+    <div><span class="ak">CURRENT WINDOW P&amp;L</span><span id="rcv-pnl" class="av">—</span></div>
+    <div><span class="ak">REALIZED WINDOW LOSSES</span><span id="rcv-loss" class="av">—</span></div>
+    <div><span class="ak">RECOVERY PROFIT TARGET</span><span id="rcv-target" class="av">—</span></div>
+    <div><span class="ak">AMOUNT REQUIRED TO RECOVER</span><span id="rcv-need" class="av">—</span></div>
+    <div><span class="ak">CURRENT UP BUY PRICE</span><span id="rcv-pxup" class="av">—</span></div>
+    <div><span class="ak">CURRENT DOWN BUY PRICE</span><span id="rcv-pxdn" class="av">—</span></div>
+    <div><span class="ak">REQUIRED UP RECOVERY STAKE</span><span id="rcv-up" class="av">—</span></div>
+    <div><span class="ak">REQUIRED DOWN RECOVERY STAKE</span><span id="rcv-dn" class="av">—</span></div>
+    <div><span class="ak">MODEL-RECOMMENDED DIRECTION</span><span id="rcv-mside" class="av">—</span></div>
+    <div><span class="ak">MODEL-RECOMMENDED BET SIZE</span><span id="rcv-mbet" class="av">—</span></div>
+    <div><span class="ak">MAXIMUM PERMITTED BET</span><span id="rcv-max" class="av">—</span></div>
+    <div><span class="ak">DAILY LOSS BUDGET REMAINING</span><span id="rcv-budget" class="av">—</span></div>
+    <div><span class="ak">TIME REMAINING</span><span id="rcv-left" class="av">—</span></div>
+  </div>
+  <div id="rcv-why" class="adv-why"></div>
+  <p class="muted adv-note">Recovery stakes are arithmetic: what the bet must be so that, IF that side wins at settlement, the whole window (Polymarket's realized P&amp;L on this market, the shares still open, fees) ends at +$0.01. They are sized at the ask plus your price room, fee included, and are not a prediction. The model's direction and size are the advisor's, from its edge test; a recovery stake larger than the model's size is money the evidence does not back. Nothing here sends an order. Advice only, this window.</p>
+  </details>
+</section>
+
+<section class="bv-adv" id="adv" title="The bet-sizing advisor: how much to bet, when to hold, sell or wait, and why. Minute-data model, 5-minute windows.">
+  <div class="adv-head"><b>Advisor</b><span id="adv-mode" class="adv-mode">advice + paper book only</span>
+    <label class="adv-sw" title="Real orders from the advisor. Needs trading ON (🔑) too. Off = the kill switch: no advisor order is sent."><input id="adv-auto" type="checkbox"> Advisor auto (real)</label></div>
+  <div class="adv-act"><span id="adv-act" class="av">—</span></div>
+  <div id="adv-sum" class="adv-sum">—</div>
+  <div id="adv-msg" class="adv-why"></div>
+  <details class="adv-more"><summary>details</summary>
+  <div class="adv-grid">
+    <div><span class="ak">ACCOUNT BALANCE</span><span id="adv-bal" class="av">—</span></div>
+    <div><span class="ak">DAILY NET P&amp;L</span><span id="adv-day" class="av">—</span></div>
+    <div class="dup"><span class="ak">DAILY LOSS BUDGET LEFT</span><span id="adv-budget" class="av">—</span></div>
+    <div class="dup"><span class="ak">CURRENT WINDOW P&amp;L</span><span id="adv-win" class="av">—</span></div>
+    <div><span class="ak">AMOUNT TO BREAKEVEN</span><span id="adv-be" class="av">—</span></div>
+    <div><span class="ak">RECOMMENDED NEXT BET</span><span id="adv-bet" class="av">—</span></div>
+    <div><span class="ak">CURRENT STRIKE</span><span id="adv-strike" class="av">—</span></div>
+    <div><span class="ak">BTC DISTANCE FROM STRIKE</span><span id="adv-dist" class="av">—</span></div>
+    <div><span class="ak">STRIKE RECROSS CHANCE</span><span id="adv-rec" class="av">—</span></div>
+    <div><span class="ak">WINDOW PROFIT CHANCE</span><span id="adv-pwin" class="av">—</span></div>
+    <div><span class="ak">MODEL (RANGE)</span><span id="adv-p" class="av">—</span></div>
+    <div class="dup"><span class="ak">TIME LEFT</span><span id="adv-left" class="av">—</span></div>
+  </div>
+  <div id="adv-why" class="adv-why"></div>
+  <div id="adv-cmp" class="adv-cmp"></div>
+  <p class="muted adv-note">Tested on minute data only (Aug–Oct 2026). Probabilities carry a ±2-pt error margin and the bet is $0 unless the edge clears fees and that margin. It never sizes up after a loss and never buys the other side to chase breakeven. research/btc5m_sizing/REPORT.md</p>
+  </details>
+</section>
+
+<div id="conf" class="bv-key" hidden>
+  <div class="kb">
+    <div class="kh"><b id="cf-title">Confirm</b><button id="cf-close" class="tbtn small">Cancel</button></div>
+    <div id="cf-body"></div>
+    <p class="cf-btns"><button id="cf-go" class="tbtn cf-go">Confirm</button> <button id="cf-requote" class="tbtn small">Refresh price</button></p>
+    <p id="cf-msg"></p>
+  </div>
+</div>
+
+<section class="bv-odds">
+  <div class="cell" title="Model chance Up wins: normal CDF of (projected end - strike) / expected move to the close"><div class="k">P(Up) model</div><div id="pup" class="big">—</div><div id="pup-sub" class="sub"></div></div>
+  <div class="cell" title="What Polymarket shows for Up: the book midpoint, or the last trade when the spread is over 10¢"><div class="k">Polymarket Up</div><div id="poly" class="big poly">—</div><div id="poly-sub" class="sub"></div></div>
+  <div class="cell gap" id="gapbox" title="Polymarket minus the model, in percentage points. Flagged at 5 or more."><div class="k">Gap</div><div id="gap" class="big">—</div><div id="gap-sub" class="sub"></div></div>
+</section>
+
+<section class="bv-sig"><span class="k">Signal <i>unproven</i></span><b id="sig" class="sig">WAIT</b><span id="sig-why" class="sub"></span></section>
+
+<nav id="zoombar" class="bv-scroll top" aria-label="Chart zoom">
+  <button class="zb" data-min="5">5m</button><button class="zb" data-min="15">15m</button><button class="zb" data-min="30">30m</button><button class="zb" data-min="0">All</button>
+  <span id="tfbar" class="zgrp" aria-label="Candle timeframe"><span class="zl">candles</span><button class="zb" data-tf="0" title="Tick by tick: one bar per price change">tick</button><button class="zb" data-tf="1">1s</button><button class="zb" data-tf="5">5s</button><button class="zb" data-tf="15">15s</button><button class="zb" data-tf="30">30s</button><button class="zb" data-tf="60">1m</button><button class="zb" data-tf="300">5m</button></span>
+  <span class="zgrp">
+    <span class="zl">time</span><button id="tz-out" class="zb" aria-label="Zoom out (more time)" title="Time: zoom out (key −)">−</button><button id="tz-in" class="zb" aria-label="Zoom in (less time)" title="Time: zoom in (key +)">+</button>
+    <span class="zl">price</span><button id="pz-out" class="zb pz" aria-label="Zoom the price out" title="Price: zoom out (key ↓; double-click to fit)">↕−</button><button id="pz-in" class="zb pz" aria-label="Zoom the price in" title="Price: zoom in (key ↑)">↕+</button>
+    <button id="ch-max" class="zb" aria-label="Make the chart fill the screen" title="Chart: fill the screen (key F)">⤢</button>
+    <button id="sc-live" class="zb live on" title="Back to live, zoom kept (key L; 0 resets the zoom)">● Live</button>
+  </span>
+  <span id="kb-hint" class="kb-hint">keys: <kbd>+</kbd><kbd>−</kbd> time · <kbd>↑</kbd><kbd>↓</kbd> price · <kbd>←</kbd><kbd>→</kbd> scroll · <kbd>L</kbd> live · <kbd>0</kbd> reset zoom · <kbd>F</kbd> big chart · drag the bar under the chart to resize</span>
+</nav>
+<main id="chart-wrap" class="bv-chart"><div id="chart"></div>
+  <div class="bv-legend"><span id="lg-candle" style="color:#d1d4dc">▮ price 5s candles</span> <span style="color:#ffffff">━ live (Coinbase at Chainlink level)</span> <span style="color:#f7a600">━ strike</span> <span style="color:#00bcd4">━ window avg</span> <span style="color:#b388ff">┅ projected ±1σ ±2σ</span> <span style="color:#787b86">┅ prev H/L</span></div>
+  <div class="bv-legend low"><span style="color:#089981">━ Up price ┅ Up fair</span> <span style="color:#f23645">━ Down price ┅ Down fair</span> <span style="color:#f7a600">● gap ≥ 5</span></div>
+  <div class="bv-legend spd" title="Bottom panel: how fast the price moves in $ per second, over the candles shown. Bright bars = speeding up, faded = slowing. Arrows mark where it turned, dots where a move started to slow. It shows what already happened; tested on past windows it did not predict turns."><span id="lg-speed" style="color:#d1d4dc">speed: waiting for prices</span> <span style="color:#787b86">· info only, not a forecast</span></div>
+</main>
+<div id="chart-grip" class="chart-grip" role="separator" aria-orientation="horizontal" aria-label="Drag to resize the chart" title="Drag to make the chart taller or shorter · double-click: default size"><span></span></div>
+<nav id="scrollbar" class="bv-scroll bottom" aria-label="Scroll the chart through time">
+  <button id="sc-back" class="zb" aria-label="Back in time" title="Back (key ←)">◀</button>
+  <input id="sc-range" type="range" min="0" max="1000" value="1000" aria-label="Chart time position">
+  <button id="sc-fwd" class="zb" aria-label="Forward in time" title="Forward (key →)">▶</button>
+  <span id="sc-at" class="lbl">live</span>
+</nav>
+
+<section id="oddsview" class="bv-oddsview" hidden>
+  <div class="ocards">
+    <div id="oc-up" class="ocard up"><div class="on">UP</div><div class="op" id="oc-up-px">—</div><div class="ob" id="oc-up-ba">bid — · ask —</div><div class="of" id="oc-up-fair">fair —</div><div class="oe" id="oc-up-edge"></div></div>
+    <div id="oc-down" class="ocard down"><div class="on">DOWN</div><div class="op" id="oc-down-px">—</div><div class="ob" id="oc-down-ba">bid — · ask —</div><div class="of" id="oc-down-fair">fair —</div><div class="oe" id="oc-down-edge"></div></div>
+  </div>
+  <div class="olegend"><span style="color:#089981">━ Up price</span> <span style="color:#089981">┅ Up fair</span> <span style="color:#f23645">━ Down price</span> <span style="color:#f23645">┅ Down fair</span> <span class="kal-only" style="color:#2962ff">━ Kalshi Up</span></div>
+  <div id="odds-chart" class="ochart"></div>
+</section>
+
+<section id="recview" class="bv-rec" hidden>
+  <p class="rec-intro">How often the model's side won, checked at 20, 40, 60 and 80% of each window and scored on Polymarket's result. Polymarket's own favourite at the same moments is beside it. Recorded on the server, so it counts while this page is closed.</p>
+  <div class="rec-pick" role="tablist"><button data-by="windows" class="on">Window</button><button data-by="hour">Hour</button><button data-by="six">6 hours</button><button data-by="day">Day</button></div>
+  <div id="rec-alerts" class="rec-block"></div>
+  <div id="rec-5m" class="rec-block"></div>
+  <div id="rec-15m" class="rec-block"></div>
+</section>
+
+<section id="jrnview" class="bv-rec" hidden>
+  <p class="rec-intro">Every bet: the Buy and Sell buttons, martingale (paper and real), and positions bought in the Polymarket US phone app (seen from your account while the key is saved). Entry is what you paid, Model is the model's chance at the tap, Exit is the sale price or $1 / $0 at the close. Recorded on the server.</p>
+  <div class="rec-pick jrn-book" role="tablist"><button data-book="all" class="on">All</button><button data-book="real">Real</button><button data-book="paper">Paper</button></div>
+  <div class="rec-pick jrn-by" role="tablist"><button data-by="bets" class="on">Bets</button><button data-by="day">Day</button><button data-by="hour">Hour</button><button data-by="strategy">Strategy</button><button data-by="market">Market</button></div>
+  <div class="rec-pick jrn-show" role="tablist"><button data-show="all" class="on">All trades</button><button data-show="follow">Follow</button><button data-show="wins">Profitable</button><button data-show="follow-wins">Follow, profitable</button></div>
+  <div id="jrn-body" class="rec-block"></div>
+</section>
+
+<section id="table" class="bv-table">
+  <div class="r"><span>Strike</span><b id="t-strike">—</b><small id="t-strike-src"></small></div>
+  <div class="r"><span>Dist / exp. move</span><b id="t-dist">—</b><small id="t-bps"></small></div>
+  <div class="r"><span>Vs window avg</span><b id="t-twap">—</b><small>time-weighted; Chainlink has no volume</small></div>
+  <div class="r"><span>Volatility</span><b id="t-vol">—</b><small id="t-vol-sub"></small></div>
+  <div class="r x"><span>Momentum (60 s)</span><b id="t-mom">—</b><small>Chainlink</small></div>
+  <div class="r x"><span>Coinbase vs Chainlink</span><b id="t-cb">—</b><small>basis, not an edge</small></div>
+  <div class="r x"><span>Strike crossings</span><b id="t-cross">—</b><small>this window</small></div>
+  <div class="r x"><span>Prev window H / L</span><b id="t-prev">—</b><small id="t-prev-src"></small></div>
+  <div class="r x"><span>Session (UTC)</span><b id="t-sess">—</b><small></small></div>
+  <div class="r x"><span>Gap ≥ 5: cheaper side won</span><b id="t-log">—</b><small id="t-log-sub"></small></div>
+  <div class="r x set">
+    <label><input id="sound" type="checkbox"> sound</label>
+    <label>carry-over <input id="carry" type="number" min="0" max="1" step="0.05"></label>
+    <label>gap flag <input id="gappts" type="number" min="1" max="50" step="1"> pts</label>
+    <button id="clearlog" class="tbtn small">Clear log</button>
+  </div>
+  <button id="more" class="tbtn small more">More</button>
+</section>
+<footer id="feeds" class="status bv-feeds">—</footer>
+<div id="acct" class="bv-key" hidden>
+  <div class="kb">
+    <div class="kh"><b>Your Polymarket US account</b><button id="acct-close" class="tbtn small">Close</button></div>
+    <p id="acct-state">Checking…</p>
+    <form id="acct-form" autocomplete="off">
+      <p>Paste the key from <b>polymarket.us/developer</b>. It is saved on our server only, in a private file, and this page can never show it again. The page reads your positions and balance, and places an order only when you tap Buy or Sell and then Confirm, with live trading ON below.</p>
+      <label class="acct-l">Key ID<input id="acct-id" type="text" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+      <label class="acct-l">Secret key<input id="acct-secret" type="password" spellcheck="false" autocapitalize="off" autocomplete="new-password"></label>
+      <p><button id="acct-save" class="tbtn" type="submit">Save key</button> <span id="acct-msg"></span></p>
+    </form>
+    <p><button id="acct-replace" class="tbtn small" hidden>Replace key</button> <button id="acct-forget" class="tbtn small" hidden>Remove key from server</button></p>
+    <h4>Chainlink price key (for the BTC price line)</h4>
+    <p id="cl-state" class="muted">Checking…</p>
+    <form id="cl-form" autocomplete="off">
+      <p>Paste the <b>Username</b> from your Chainlink Data Streams credentials. It is saved on our server only, in a private file, and this page can never show it again. It is used only to read prices.</p>
+      <label class="acct-l">Chainlink key<input id="cl-key" type="password" spellcheck="false" autocapitalize="off" autocomplete="new-password"></label>
+      <p><button id="cl-save" class="tbtn" type="submit">Save Chainlink key</button> <span id="cl-msg"></span></p>
+    </form>
+    <h4>Trading (Buy / Sell buttons) · saves as soon as you change it</h4>
+    <label class="acct-c"><input id="ts-live" type="checkbox"> <b>Live trading ON</b> (off = the buttons only show a quote)</label>
+    <input id="ts-onetap" type="checkbox" hidden checked>
+    <label class="acct-l">Most per order ($)<input id="ts-max" type="number" inputmode="decimal" min="1" max="1000" step="1"></label>
+    <label class="acct-l">Least edge to buy (points: fair minus price)<input id="ts-edge" type="number" inputmode="decimal" min="0" max="20" step="0.5"></label>
+    <label class="acct-l">Sell floor (points under the best bid a sell may go)<input id="ts-floor" type="number" inputmode="decimal" min="1" max="50" step="1"></label>
+    <label class="acct-l">Price room (¢ a buy may pay over the quote, or a sell take under it, if the price moves before it fills; never past the cap or floor)<input id="ts-slip" type="number" inputmode="decimal" min="0" max="20" step="1"></label>
+    <label class="acct-l">Daily loss limit ($, 0 = none). Once today's settled losses reach it, Buy and Martingale lock until midnight Chicago; Sell still works. Real and paper bets count separately.<input id="ts-loss" type="number" inputmode="decimal" min="0" max="10000" step="1"></label>
+    <p><button id="ts-save" class="tbtn small">Save trading settings</button> <span id="ts-msg"></span></p>
+    <p class="muted"><b>How the best price is found.</b> When you tap, our server reads the order book fresh from Polymarket US. A buy takes the cheapest offers first and climbs until your dollars are spent or the next offer is above the cap (the model's fair chance minus the least edge: fair 76% and edge 1 means never above 75¢). A sell takes the highest bids first and steps down until your shares are sold or the next bid is more than the sell floor under the best one. The order goes out as a limit at the worst price of that walk and is immediate-or-cancel, so it fills at that price or better at once, and anything that can't fill is cancelled. If the price moved since the quote, it fills less or not at all; it never pays more.</p>
+  </div>
+</div>
+
+<div id="key" class="bv-key" hidden>
+  <div class="kb">
+    <div class="kh"><b>Key</b><small id="build" class="muted"></small><button id="keyclose" class="tbtn small">Close</button></div>
+    <h4>The banner (what to do)</h4>
+    <p><span class="sw" style="background:#2a2e39"></span><b>WAIT</b>: nothing to do. The small line says when the next check is.</p>
+    <p><span class="sw" style="background:#089981"></span><b>BUY UP</b> / <span class="sw" style="background:#f23645"></span><b>BUY DOWN</b>: the rule just fired. "ask" is the price to pay on Polymarket, "fair" is the model's chance that side wins. Beep and buzz. It shows for 20 seconds.</p>
+    <p><b>HOLD UP / HOLD DOWN</b>: a position is open. Shows what it cost and the bid now (what you could sell for).</p>
+    <p><span class="sw" style="background:#f7a600"></span><b>SELL</b>: the stop hit (the side you hold fell to a 30¢ bid). Get out.</p>
+    <p class="muted">The rules are the paper trader's (S1 = a fast move in the first 20 seconds; S2 = a clear leader between 2:00 and 4:30 priced 95–98¢). They are not proven yet.</p>
+    <p><b>The clock</b> on the right: time left in the 5-minute window. It turns yellow under 1:30.</p>
+    <h4>Top chart (Bitcoin price)</h4>
+    <p><span class="sw" style="background:#089981"></span><span class="sw" style="background:#f23645"></span><b>Candles</b>: Bitcoin on Chainlink, the price Polymarket settles on. One candle = 5 seconds.</p>
+    <p><span class="ln" style="border-color:#f7a600"></span><b>Strike</b> (orange): the price to beat. Above it at the close = Up wins.</p>
+    <p><span class="ln dash" style="border-color:rgba(247,166,0,.6)"></span><b>±1σ</b> (faint orange dashes): a normal move from here to the close. Inside these lines, either side can still win.</p>
+    <p><span class="ln dash" style="border-color:#b388ff"></span><b>Purple dashes and cone</b>: where the price is likely to be at the close. The dashed line is the best guess; about 2 in 3 times it ends inside the cone.</p>
+    <p><b>Arrows</b>: where a BUY or SELL fired. <b>Grey square</b>: the window's start.</p>
+    <h4>Bottom chart (the odds)</h4>
+    <p><span class="ln" style="border-color:#089981"></span><b>Up</b> (green): solid = what Polymarket charges for Up, dashed = the model's fair chance Up wins.</p>
+    <p><span class="ln" style="border-color:#f23645"></span><b>Down</b> (red): the same for Down. Up and Down always add to about 100%.</p>
+    <p><span class="dot"></span><b>Yellow dots</b>: price and fair disagree by 5 points or more on a side.</p>
+    <h4>Odds tab</h4>
+    <p>Up and Down side by side: the big number is what Polymarket shows (the middle of bid and ask), then the bid (what you can sell for) and ask (what you pay), the model's fair chance and the edge. Below, both prices over the window with the fair chance dashed.</p>
+    <h4>UP / DOWN boxes</h4>
+    <p><b>ask</b>: what one share of that side costs now (pays $1 if it wins). <b>fair</b>: the model's chance it wins. <b>edge</b>: fair minus ask, in points. A box lights up when its edge is 5 points or more: that side looks cheap. Not a signal on its own.</p>
+    <h4>Delay (under the clock)</h4>
+    <p><b>CL</b>: how late the newest Chainlink price reached this phone, measured against Chainlink's own timestamp. <b>PM</b>: seconds since the last change in Polymarket's order book. Both come straight to the phone over live connections, the same ones Polymarket's own site uses, so normally CL is under 1.5 s. Green = fine, yellow = over 3 s, red = over 10 s or disconnected. PM can sit still for a few seconds when nobody is trading; that is not a delay.</p>
+    <h4>Details (the extra numbers)</h4>
+    <p><b>P(Up) model</b>: same as Fair. <b>Polymarket Up</b>: the live price, with bid / ask for both sides. <b>Gap</b>: Polymarket minus the model, in points.</p>
+    <p><b>Dist / exp. move</b>: how far the price is from the strike, and how far it normally moves before the close. <b>Volatility</b>: how much Bitcoin has been moving (last hour).</p>
+    <p><b>Vs window avg</b>: price now against this window's average. <b>Momentum</b>: dollars a minute over the last 60 s. <b>Strike crossings</b>: how often it flipped sides this window.</p>
+    <p><b>Gap ≥ 5: cheaper side won</b>: after each window, did the side Polymarket priced cheaper than the model win? Counted on this phone only. It tells you over time whether the yellow dots mean anything.</p>
+  </div>
+</div>
+<div id="toasts"></div>
+<script type="module" src="js/btcview.js"></script>
+</body>
+</html>

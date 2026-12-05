@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#131722">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<title>Whale trades</title>
+<link rel="stylesheet" href="css/polychart.css">
+<style>
+  /* polychart.css locks the page to one screen (the chart pages); this page scrolls */
+  html, body { height: auto; overflow: auto; }
+  body { display: block; background: var(--page); color: var(--ink); font-family: var(--font); margin: 0; -webkit-overflow-scrolling: touch; }
+  .wp { max-width: 900px; margin: 0 auto; padding: 12px 16px 40px; }
+  .wp-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .wp-top h1 { font-size: 18px; margin: 0; }
+  .wp-top .grow { flex: 1; }
+  .wp a { color: var(--accent); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-top: 12px; }
+  .card h2 { font-size: 14px; margin: 0 0 8px; color: var(--ink2); font-weight: 600; }
+  .muted { color: var(--muted); }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .note { border-left: 3px solid var(--warn); }
+  .explain p { margin: 6px 0; line-height: 1.45; font-size: 14px; }
+  .explain code { background: var(--surface2); padding: 2px 6px; border-radius: 4px; font-size: 13px; white-space: normal; }
+  .explain ul { margin: 6px 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
+  details.explain summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--ink2); }
+  .tot { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tot .box { background: var(--surface2); border-radius: 6px; padding: 10px; }
+  .tot .lbl { font-size: 12px; color: var(--muted); }
+  .tot .big { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tot .sub { font-size: 13px; font-variant-numeric: tabular-nums; }
+  .lean { margin-top: 8px; font-size: 14px; }
+  svg.wchart { width: 100%; height: 220px; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; }
+  td.r, th.r { text-align: right; }
+  .scroll { overflow-x: auto; }
+  .pill { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+  .pill.up { background: rgba(38,166,154,0.15); } .pill.down { background: rgba(239,83,80,0.15); }
+  .err { color: var(--warn); font-size: 13px; }
+  h2.part { font-size: 17px; margin: 22px 0 0; scroll-margin-top: 10px; }
+  .jump { font-size: 14px; line-height: 1.6; }
+  .card h2 select { float: right; }
+  .wlt { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  select, button { background: var(--surface2); color: var(--ink); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 13px; }
+</style>
+</head>
+<body>
+<main class="wp">
+  <header class="wp-top">
+    <a id="back" href="btc.html">← Window view</a>
+    <h1>🐋 <span id="title">Whale trades</span></h1>
+    <div class="grow"></div>
+    <span id="win" class="muted">—</span>
+    <b id="cd" title="Time left in the window">—</b>
+  </header>
+
+  <nav class="card jump">Two kinds of whale on this page:
+    <a href="#btcx">🐳 Bitcoin whales on the exchanges</a> (people buying and selling Bitcoin itself) ·
+    <a href="#poly">🐋 Polymarket whales</a> (people betting big on Up or Down)</nav>
+
+  <!-- ===================== real BTC whales (btcwhales.py, /api/btcwhales) ===================== -->
+  <h2 class="part" id="btcx">🐳 Bitcoin whales on the exchanges</h2>
+  <details class="card explain" open>
+    <summary>What this is</summary>
+    <ul>
+      <li>Every big trade of <b>Bitcoin itself</b> on the big exchanges, live: Coinbase and Kraken (spot, real coins), and Bybit, Deribit,
+        Binance and OKX perpetual futures (bets on the price with leverage, where most of the size trades). Our server records them all day.</li>
+      <li><b class="up">Buy</b> = someone paid up to buy right now (took the sellers' price). That pushes the price up.
+        <b class="down">Sell</b> = someone sold right now into the buyers. That pushes it down.</li>
+      <li>A <b>whale</b> here is one order of <b id="x-minw">$250K</b> or more (pick the size below). Pieces of one order that fill within 0.2 s count as one.</li>
+      <li><b>All trades</b> = every trade, whale or not, so you can see what share of the buying and selling the whales are.</li>
+      <li>Untested: we have not checked yet whether these predict the 5-minute result. Auto does not use them. They are recorded so we can test.</li>
+    </ul>
+  </details>
+
+  <section class="card">
+    <h2>This window <span class="muted" id="x-win"></span>
+      <select id="x-min" title="Smallest trade that counts as a whale"><option value="100000">$100K+</option><option value="250000" selected>$250K+</option><option value="500000">$500K+</option><option value="1000000">$1M+</option></select></h2>
+    <div class="tot">
+      <div class="box"><div class="lbl">Whale BUYING</div><div id="x-buy" class="big up">—</div><div id="x-buy-sub" class="sub muted">—</div></div>
+      <div class="box"><div class="lbl">Whale SELLING</div><div id="x-sell" class="big down">—</div><div id="x-sell-sub" class="sub muted">—</div></div>
+    </div>
+    <div id="x-lean" class="lean muted">—</div>
+    <div id="x-all" class="muted" style="font-size:13px;margin-top:4px">—</div>
+    <div id="x-venues" class="muted" style="font-size:12px;margin-top:6px">—</div>
+  </section>
+
+  <section class="card">
+    <h2>Rate per second</h2>
+    <div class="tot">
+      <div class="box"><div class="lbl">Whale buying, last 30 s</div><div id="x-rbuy" class="big up">—</div><div id="x-rbuy-all" class="sub muted">—</div></div>
+      <div class="box"><div class="lbl">Whale selling, last 30 s</div><div id="x-rsell" class="big down">—</div><div id="x-rsell-all" class="sub muted">—</div></div>
+    </div>
+    <svg id="x-rchart" class="wchart" viewBox="0 0 600 220" preserveAspectRatio="none" role="img" aria-label="Exchange whale dollars per second over the window"></svg>
+    <div class="muted" style="font-size:12px">Whale dollars per second in each 10 seconds of the window. Green up = buying, red down = selling.</div>
+  </section>
+
+  <section class="card">
+    <h2>Running totals over the window</h2>
+    <svg id="x-chart" class="wchart" viewBox="0 0 600 220" preserveAspectRatio="none" role="img" aria-label="Exchange whale buying and selling over the window"></svg>
+    <div class="muted" style="font-size:12px">Green = whale buying so far, red = whale selling so far. Each dot is one whale order.</div>
+  </section>
+
+  <section class="card">
+    <h2>Whale orders, last 30 minutes <span id="x-n" class="muted"></span></h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Time (UTC)</th><th>Did</th><th class="r">Dollars</th><th class="r">BTC</th><th class="r">Price</th><th>Exchange</th></tr></thead>
+      <tbody id="x-rows"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <h2>Recent windows</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Window (UTC)</th><th class="r">Whale buy</th><th class="r">Whale sell</th><th class="r">All buy</th><th class="r">All sell</th><th class="r">BTC moved</th></tr></thead>
+      <tbody id="x-past"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">BTC moved = Coinbase's last trade minus its first trade in the window. The recorder started on 2026-12-04, so older windows are empty.</div>
+  </section>
+
+  <!-- ===================== polymarket.com whales (Data API) ===================== -->
+  <h2 class="part" id="poly">🐋 Polymarket whales (big bets on Up or Down)</h2>
+  <section class="card note">
+    <b>Information, not a signal.</b> We tested whale trades on 1,203 Bitcoin 5-minute windows (2026-12-01): when whales piled
+    onto a side, that side won about as often as its price already said, and the price had caught up within about one second.
+    Following them lost money after the fee. Auto does not use any of this.
+  </section>
+
+  <details class="card explain" id="explain" open>
+    <summary>What the whale line on the window view means</summary>
+    <p>On the window view you see a line like:<br><code>🐋 Whales ≥$500: Up $702 · Down $7.3K this window · last 30 s Up $0 · Down $0</code></p>
+    <ul>
+      <li><b>Whale</b> = one trade of <b>$500 or more</b> on polymarket.com's Bitcoin Up/Down market for this 5-minute window.
+        That is the big international exchange, not the Polymarket US app you bet on. Same question, different crowd.</li>
+      <li><b>Up $702</b> = whales put $702 behind <span class="up">Up</span> this window, by <i>buying Up</i> or <i>selling Down</i>
+        (selling Down is the same bet as buying Up).</li>
+      <li><b>Down $7.3K</b> = $7,300 behind <span class="down">Down</span>, by buying Down or selling Up.</li>
+      <li><b>last 30 s</b> = the same two numbers, counting only the last 30 seconds, so you can see what they are doing right now.
+        <b>$0 · $0</b> means no whale traded in the last 30 seconds.</li>
+      <li>The line turns <span class="up">green</span> or <span class="down">red</span> by the side whales lean to (last 30 s first, else the whole window).</li>
+    </ul>
+    <p>So the example says: this window, whales bet about ten times more on Down than on Up, and they have been quiet for the last 30 seconds.
+      Below is the same thing trade by trade, with who made each trade.</p>
+  </details>
+
+  <section class="card">
+    <h2>This window</h2>
+    <div class="tot">
+      <div class="box"><div class="lbl">Whale money behind UP</div><div id="t-up" class="big up">—</div><div id="t-up-sub" class="sub muted">—</div></div>
+      <div class="box"><div class="lbl">Whale money behind DOWN</div><div id="t-dn" class="big down">—</div><div id="t-dn-sub" class="sub muted">—</div></div>
+    </div>
+    <div id="lean" class="lean muted">—</div>
+    <div id="err" class="err"></div>
+  </section>
+
+  <section class="card">
+    <h2>Rate per second</h2>
+    <div class="tot">
+      <div class="box"><div class="lbl">Whale money into UP, last 30 s</div><div id="r-up" class="big up">—</div><div id="r-up-all" class="sub muted">—</div></div>
+      <div class="box"><div class="lbl">Whale money into DOWN, last 30 s</div><div id="r-dn" class="big down">—</div><div id="r-dn-all" class="sub muted">—</div></div>
+    </div>
+    <svg id="rchart" class="wchart" viewBox="0 0 600 220" preserveAspectRatio="none" role="img" aria-label="Whale dollars per second, every 10 seconds of the window"></svg>
+    <div class="muted" style="font-size:12px">Dollars per second averaged over each 10 seconds of the window. Green bars up = whale money into Up, red bars down = whale money into Down.
+      Faint bars behind = every trade, whales or not. The big numbers are the last 30 seconds divided by 30.</div>
+  </section>
+
+  <section class="card">
+    <h2>Running totals over the window</h2>
+    <svg id="totchart" class="wchart" viewBox="0 0 600 220" preserveAspectRatio="none" role="img" aria-label="Whale dollars behind Up and Down over the window"></svg>
+    <div class="muted" style="font-size:12px">Green = total behind Up, red = total behind Down. Each dot is one whale trade; bigger dot = bigger trade. Bottom axis = minutes into the window.</div>
+  </section>
+
+  <section class="card">
+    <h2>Every whale trade this window <span id="n" class="muted"></span></h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Time (UTC)</th><th>Into window</th><th>Did</th><th>Bet on</th><th class="r">Dollars</th><th class="r">Price</th><th class="r">Shares</th><th>Trader</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">⭐ = one of the traders our rating bot ranks highest (that rating has not passed its own test, so it is not a signal either).
+      Trades come from Polymarket's public trade list, which runs a few seconds behind the live line on the window view.</div>
+  </section>
+
+  <section class="card">
+    <h2>Recent windows</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Window (UTC)</th><th class="r">Behind Up</th><th class="r">Behind Down</th><th class="r">Trades</th><th>Whales leaned</th><th>Result</th></tr></thead>
+      <tbody id="past"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+    <div id="pastsum" class="muted" style="font-size:12px;margin-top:6px"></div>
+  </section>
+</main>
+<script type="module" src="js/whalepage.js"></script>
+<script type="module" src="js/btcwhalepage.js"></script>
+</body>
+</html>

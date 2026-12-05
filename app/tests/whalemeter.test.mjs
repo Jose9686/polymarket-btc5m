@@ -1,0 +1,39 @@
+// node --test app/tests/whalemeter.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { WhaleMeter, meterText } from '../js/whalemeter.js';
+
+test('split fills in one instant merge into one whale print', () => {
+  const m = new WhaleMeter({ minUsd: 500 });
+  m.add({ side: 'Up', taker: 'BUY', price: 0.5, size: 600, tsMs: 1000 }); // $300
+  m.add({ side: 'Up', taker: 'BUY', price: 0.5, size: 600, tsMs: 1100 }); // +$300 -> one $600 print
+  m.add({ side: 'Up', taker: 'BUY', price: 0.5, size: 100, tsMs: 5000 }); // separate, small
+  const r = m.read(6000);
+  assert.equal(r.n, 1); assert.equal(r.up, 600); assert.equal(r.down, 0); assert.equal(r.lean, 'Up');
+});
+
+test('selling Up favours Down; old prints leave the 30 s total', () => {
+  const m = new WhaleMeter({ minUsd: 500 });
+  m.add({ side: 'Up', taker: 'SELL', price: 0.4, size: 2000, tsMs: 0 }); // $800 for Down
+  m.add({ side: 'Down', taker: 'SELL', price: 0.3, size: 2000, tsMs: 40000 }); // $600 for Up
+  const r = m.read(50000);
+  assert.equal(r.down, 800); assert.equal(r.up, 600);
+  assert.equal(r.down30, 0); assert.equal(r.up30, 600); assert.equal(r.lean, 'Up');
+});
+
+test('reset clears the window, bad rows are ignored, text reads plainly', () => {
+  const m = new WhaleMeter();
+  m.add({ side: 'Up', taker: 'BUY', price: 0.9, size: 1000, tsMs: 0 });
+  m.add({ side: 'Foo', taker: 'BUY', price: 0.9, size: 1e6, tsMs: 1 });
+  assert.match(meterText(m.read(10)), /Up \$900/);
+  m.reset(300);
+  assert.equal(m.read(10).n, 0);
+  assert.match(meterText(m.read(10)), /No whale trades/);
+});
+
+test('top-trader line shows only the live window and the verdict', async () => {
+  const { walletText } = await import('../js/whalemeter.js');
+  assert.equal(walletText(null, 300), '');
+  assert.match(walletText({ rating: { verdict: 'FAIL' }, live: { start: 0, up: 1, down: 2 } }, 300), /nothing yet.*FAIL/);
+  assert.match(walletText({ rating: { verdict: 'PASS' }, live: { start: 300, up: 1500, down: 20, lag_s: 4.2 } }, 300), /Up \$1\.5K · Down \$20 · 4 s behind · rating test PASS/);
+});

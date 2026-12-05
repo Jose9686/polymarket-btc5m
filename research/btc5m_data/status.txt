@@ -1,0 +1,3 @@
+candles 52676  2026-04-30 00:00Z .. 2026-10-30 04:05Z  gaps 2
+odds source: {'clob': 52479, 'trades': 166, 'none': 8, 'no window': 23}
+Polymarket winner == Coinbase candle direction on 48471/52653 (92.1%)

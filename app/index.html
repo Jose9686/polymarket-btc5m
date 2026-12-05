@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Polymarket Chart</title>
+<link rel="stylesheet" href="css/polychart.css">
+</head>
+<body>
+<header class="toolbar">
+  <div class="market-pick">
+    <input id="market-q" type="search" placeholder="Search markets (try: btc 5 min), or paste a Polymarket link / slug" autocomplete="off" spellcheck="false">
+    <div id="market-results" class="dropdown" hidden></div>
+  </div>
+  <div id="outcomes" class="seg"></div>
+  <div class="sep"></div>
+  <div id="timeframes" class="seg"></div>
+  <div class="sep"></div>
+  <div id="charttype" class="seg"></div>
+  <div class="sep"></div>
+  <button id="btn-indicators" class="tbtn" title="Indicators"><svg viewBox="0 0 28 28" width="20" height="20"><path fill="currentColor" d="M8.5 6A2.5 2.5 0 0 0 6 8.5V11h1V8.5C7 7.67 7.67 7 8.5 7H11V6H8.5zM6 17v2.5A2.5 2.5 0 0 0 8.5 22H11v-1H8.5A1.5 1.5 0 0 1 7 19.5V17H6zM19.5 7H17V6h2.5A2.5 2.5 0 0 1 22 8.5V11h-1V8.5c0-.83-.67-1.5-1.5-1.5zM22 19.5V17h-1v2.5c0 .83-.67 1.5-1.5 1.5H17v1h2.5a2.5 2.5 0 0 0 2.5-2.5zM10 11.5l2.06 5.5h.88L15 11.5V17h1V10h-1.38L12.5 15.68 10.38 10H9v7h1v-5.5z"/></svg><span>Indicators</span></button>
+  <div class="sep"></div>
+  <div class="target-box">
+    <span class="lbl">Target</span>
+    <input id="target-price" type="number" min="0" max="100" step="0.1" placeholder="¢">
+    <select id="target-source" title="Which price stream to watch, tick by tick"></select>
+    <select id="target-mode" title="When to fire"><option value="cross">crosses</option><option value="above">at or above</option><option value="below">at or below</option></select>
+    <button id="target-add" class="tbtn small" title="Add target">Add</button>
+    <button id="target-click" class="tbtn small" title="Click the chart to place a target">Pick</button>
+    <button id="target-list-btn" class="tbtn small" title="Targets and hits">Targets <b id="target-count">0</b></button>
+  </div>
+  <div class="sep"></div>
+  <button id="strike-btn" class="tbtn small" title="Live strike-crossing and trend metrics (Chainlink, tick by tick)" hidden>📏 Strike <b>…</b></button>
+  <a id="window-btn" class="tbtn small" href="btc.html" title="Window view: strike, P(Up) vs Polymarket's odds, cone and signals on Chainlink, phone-sized">📈 Window view</a>
+  <button id="whales-btn" class="tbtn small" title="Which side the whales favor, and when they sell">🐋 Whales <b>…</b></button>
+  <div class="grow"></div>
+  <span id="live-state" class="live" title="Polymarket WebSocket"><i></i><span>offline</span></span>
+</header>
+
+<div class="titlebar"><img id="m-icon" alt=""><div><div id="m-title">Pick a market</div><div id="m-sub" class="muted"></div></div></div>
+
+<main id="chart-wrap">
+  <div id="chart"></div>
+  <div id="legends"></div>
+  <div id="empty" class="empty">Search for a Polymarket market above, or pick one from the list.</div>
+</main>
+<footer id="status" class="status">—</footer>
+
+<div id="ind-menu" class="float-panel" hidden></div>
+<div id="settings" class="modal-back" hidden><div class="modal" id="settings-box"></div></div>
+<div id="targets-panel" class="float-panel" hidden></div>
+<div id="whales-panel" class="float-panel whales" hidden></div>
+<div id="strike-panel" class="float-panel strike" hidden></div>
+<div id="toasts"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

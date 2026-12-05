@@ -1,0 +1,9 @@
+{
+ "C1_stop30_lateoff": [{"mg_late": false}, {"switch_stop": 30.0}],
+ "C2_C1_chopselloff": [{"mg_late": false, "mg_chopsell_win": false}, {"switch_stop": 30.0}],
+ "C3_C1_spikeselloff": [{"mg_late": false, "mg_spike_sell": false}, {"switch_stop": 30.0}],
+ "C4_C1_botoff": [{"mg_late": false, "mg_rebal": false}, {"switch_stop": 30.0}],
+ "C5_stop30_hold85": [{}, {"switch_stop": 30.0, "hold85": true}],
+ "C6_C2_spikeoff_1sw": [{"mg_late": false, "mg_chopsell_win": false, "mg_spike_sell": false}, {"switch_stop": 30.0, "one_switch": true}],
+ "C7_C1_chopskip28": [{"mg_late": false}, {"switch_stop": 30.0, "auto_chop_k": 28}]
+}

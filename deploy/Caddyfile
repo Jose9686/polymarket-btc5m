@@ -1,0 +1,11 @@
+# deploy/Caddyfile — public face of the trading UI. install.sh replaces __HOST__, __PORT__,
+# __LOGIN__ and __HASH__ (a bcrypt hash from `caddy hash-password`; the password itself is never written).
+# __HOST__ is <public-ip-with-dashes>.sslip.io unless UI_HOST is set, so Let's Encrypt can issue a
+# certificate with no domain purchase. Needs TCP 80 (certificate check) and 443 open.
+__HOST__ {
+	encode gzip
+	basicauth {
+		__LOGIN__ __HASH__
+	}
+	reverse_proxy 127.0.0.1:__PORT__
+}

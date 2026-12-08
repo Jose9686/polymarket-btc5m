@@ -94,6 +94,17 @@ cd app && for t in tests/*.test.mjs; do node --test "$t"; done      # JS tests (
 cd replay/wod_replay && python3 -m unittest test_wod_replay test_live_harness
 ```
 
+## Paper trader (no key, no orders)
+
+A separate program that paper-trades the windows on public live feeds and keeps a ledger in `state/`:
+
+```
+pip install websockets
+python3 paper/poly5m_papertrade.py --run                # runs until stopped
+python3 paper/poly5m_papertrade.py --status             # feed ages, open paper positions
+python3 paper/poly5m_papertrade.py --report --day all   # results per strategy
+```
+
 ## Backtesting
 
 The backtest runs the **same Auto and S2 code the server runs** (`app/mgauto.py`, `app/s2live.py`) on past 5-minute

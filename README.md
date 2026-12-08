@@ -90,7 +90,7 @@ Logs: `journalctl -u desk-ui -n 50`. Stop: `sudo systemctl disable --now desk-ui
 
 ```
 cd app && python3 -m unittest discover -s tests -p "test_*.py"     # ~620 offline tests
-cd app && for t in tests/*.test.mjs; do node --test "$t"; done      # JS tests (e2e/live ones need a browser/network)
+cd app && for t in tests/*.test.mjs; do node --test "$t"; done      # JS tests; btcview.e2e needs Playwright + Chromium, ~12 min
 cd replay/wod_replay && python3 -m unittest test_wod_replay test_live_harness
 ```
 

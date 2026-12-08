@@ -91,7 +91,7 @@ Logs: `journalctl -u desk-ui -n 50`. Stop: `sudo systemctl disable --now desk-ui
 ```
 cd app && python3 -m unittest discover -s tests -p "test_*.py"     # ~620 offline tests
 cd app && for t in tests/*.test.mjs; do node --test "$t"; done      # JS tests (e2e/live ones need a browser/network)
-cd replay/wod_replay && python3 -m unittest test_wod_replay
+cd replay/wod_replay && python3 -m unittest test_wod_replay test_live_harness
 ```
 
 ## Known limitations
@@ -101,7 +101,6 @@ cd replay/wod_replay && python3 -m unittest test_wod_replay
   CLOB credentials (and a Chainlink key) in `~/.polybot/polybolt.json`. Polymarket US settles on CF Benchmarks BRTI
   (60-second average), which Coinbase tracks closely but not exactly.
 - **Replay tools** (`replay/`) were written against the original author's recorded data formats (per-second
-  Polymarket books and Binance 1-second BTC); you need to record or download your own data to run them. One
-  end-to-end test in `replay/wod_replay/test_live_harness.py` is out of date with the live code.
+  Polymarket books and Binance 1-second BTC); you need to record or download your own data to run them.
 - Code comments are a working log: they quote the dates and reasons each rule was added, and refer to pull requests in
   the original private repository.

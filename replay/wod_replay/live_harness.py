@@ -338,15 +338,15 @@ class Sim:
         J._window_real_orig = orig_wr
         memo = {}
 
-        def window_real(slug, events=None, exclude=("s2", "coinauto"), only=None):
+        def window_real(slug, events=None, exclude=("s2", "coinauto"), only=None, book=None):
             if events is not None:
-                return orig_wr(slug, events, exclude, only)
-            key = (slug, tuple(exclude or ()), only, len(sim.events), id(sim.events))
+                return orig_wr(slug, events, exclude, only, book)
+            key = (slug, tuple(exclude or ()), only, book, len(sim.events), id(sim.events))
             r = memo.get(key)
             if r is None:
                 if len(memo) > 5000:
                     memo.clear()
-                r = memo[key] = orig_wr(slug, sim.events, exclude, only)
+                r = memo[key] = orig_wr(slug, sim.events, exclude, only, book)
             return dict(r, legs=dict(r["legs"]))
         J.window_real = window_real
 

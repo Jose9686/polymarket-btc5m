@@ -322,6 +322,21 @@ def _plan(levels, used, qty, cost, action):
 
 
 # ---------- the owner's position in one window ----------
+HAND_SKIP = ("advisor", "s2", "coinauto")
+
+
+def is_hand(req):
+    """the owner's own tap on the window view (the owner, 2026-12-08: "when i trade i have no restrictions"). serve.py marks every order
+    and quote that comes in over HTTP from the page with hand=True; the server's bots (mgauto, s2live, coinauto) call place()
+    in-process with server=True and never carry it. A page order tagged auto, or by the advisor, is a bot too.
+    A hand order skips every money limit: per-order max, Max stake per window, daily loss limit and floor, the day stop at half
+    of yesterday's profit, the martingale-goal tap guard, the one-order-a-second pace and the unknown-order buy suspension.
+    What still holds is integrity only: live switch, a crypto Up/Down window, Up/Down and BUY/SELL, a confirm id never sent
+    twice, a price of 1-99c on the market's tick, more than zero shares, and a sell no bigger than what is held."""
+    return (req.get("hand") is True and req.get("auto") is not True and req.get("server") is not True
+            and req.get("strategy") not in HAND_SKIP)
+
+
 def is_paper(req, s):
     """A server Auto or S2 order while the Paper switch is on: simulated, never sent (paper_place)."""
     return s.get("mg_paper") is True and req.get("server") is True
@@ -394,7 +409,7 @@ def quote(req, book=None, meta=None, pos=None, top=None):
     out = {"slug": slug, "side": side, "action": action, "live": s["live"] or s["mg_paper"], "settings": s, "position": held, "tick": tick, "min_qty": mq}
     if action == "BUY":
         # MARKET (the owner, 2026-11-20: "can we do best price or market price buy"): take the best offers now, no model
-        # cap. The limit is still the worse feed's ask + price room, and the per-order max and daily loss limit hold.
+        # cap. The limit is still the worse feed's ask + price room, and for a bot the per-order max and daily loss limit hold (the owner's own taps have none: is_hand).
         market = req.get("market") is True
         try:
             usd = float(req.get("usd"))
@@ -410,14 +425,14 @@ def quote(req, book=None, meta=None, pos=None, top=None):
         cap = 0.99 if market else floor_to(min(0.99, fair - s["min_edge"] / 100), tick)
         if other_px and (not levels or levels[0][0] > cap) and other_px <= cap:
             levels = [(other_px, UNKNOWN_DEPTH)]  # the book is stale above the cap; the other feed is under it
-        plan = walk_buy(levels, min(usd, s["max_usd"]), cap, mq)
-        plan.update({"cap": cap, "fair": fair, "asked_usd": usd, "capped_by_max": usd > s["max_usd"], "market": market,
+        budget = usd if is_hand(req) else min(usd, s["max_usd"])  # the owner's own taps: no per-order maximum
+        plan = walk_buy(levels, budget, cap, mq)
+        plan.update({"cap": cap, "fair": fair, "asked_usd": usd, "capped_by_max": usd > budget + 1e-9, "market": market, "hand": is_hand(req),
                      "edge": round(fair - plan["avg"], 4) if plan["avg"] and fair is not None else None})
         if plan["qty"]:
             # Room for the price to move between the quote and the fill (2026-11-20: three IOC buys at the walked
             # price expired unfilled while the window moved). The exchange still fills at the best offers, at or under
             # this limit, and the limit never goes above the cap. Shares are trimmed so shares x limit fits the budget.
-            budget = min(usd, s["max_usd"])
             plan["limit_walk"] = plan["limit"]
             worst = max(plan["limit"], other_px or 0)  # the worse of the two feeds, so a stale one can't strand the order
             plan["limit"] = min(cap, floor_to(worst + s["slip"] / 100 + 1e-9, tick))
@@ -581,7 +596,8 @@ def check(req, s, held, tick, now=None):
         raise Refused("missing confirm id")
     if nonce in _seen:
         raise Refused("that tap was already sent")
-    if now - _last_order[0] < 1.0:
+    hand = is_hand(req)
+    if not hand and now - _last_order[0] < 1.0:
         raise Refused("one order a second; wait a moment")
     try:
         qty, limit = float(req.get("qty")), float(req.get("limit"))
@@ -593,6 +609,10 @@ def check(req, s, held, tick, now=None):
         raise Refused("nothing to trade")
     if abs(limit / tick - round(limit / tick)) > 1e-6:
         raise Refused("price is not on the market's tick")
+    if hand:  # the owner's own tap: integrity checks only, no money limits (is_hand)
+        if action == "SELL" and (not held or held["side"] != side or qty > held["qty"] + 1e-6):
+            raise Refused(f"you hold {held['qty']:.2f} {held['side']}" if held else f"you hold no {side} in this window")
+        return slug, side, action, qty, limit
     if action == "BUY" and not is_paper(req, s):
         import orderstate
         blk = orderstate.blocking()

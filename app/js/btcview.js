@@ -28,7 +28,7 @@ import { MODEL_DEFAULTS, MODEL_VERSION, model, appModel, appBasis, cone, oddsGap
 const IV = new URLSearchParams(location.search).get('iv') === '15m' ? '15m' : '5m'; // the owner, 2026-11-19: "do for the 15 min window as well"
 const SEC = IV === '15m' ? 900 : 300;
 const KAL = '#2962ff'; // Kalshi's colour on the chart
-export const BUILD = '2026-12-05-a'; // shown in the Key, so we can tell which version a phone has
+export const BUILD = '2026-12-08-b'; // shown in the Key, so we can tell which version a phone has
 const whales = new WhaleMeter(); // info only: Auto never reads it (research/btc5m_whales_2026-12-01.md found no edge)
 let walletSt = null; // GET /api/wallets every 5 s (the trader-rating bot; info only)
 setInterval(async () => { try { const r = await fetch('/api/wallets', { cache: 'no-store' }); walletSt = r.ok ? await r.json() : null; } catch { walletSt = null; } }, 5000);
@@ -1010,7 +1010,7 @@ function paintLock() {
   if (b.locked) {
     const at = new Date(t.resets_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     el.className = 'tr-lock on';
-    el.textContent = `🔒 Daily loss limit hit: ${book} bets ${pnl} today${lim}. Buy is locked until midnight Chicago (${at} here). Sell still works.`;
+    el.textContent = book === 'real' ? `🔒 Daily loss limit hit: real bets ${pnl} today${lim}. The bots are locked until midnight Chicago (${at} here); your own taps still trade.` : `🔒 Daily loss limit hit: ${book} bets ${pnl} today${lim}. Buy is locked until midnight Chicago (${at} here). Sell still works.`;
   } else {
     el.className = 'tr-lock';
     el.textContent = `Today (${book}): ${pnl}${t.limit > 0 ? ` · locks at −${usd(t.limit, 0)}` : ' · no daily loss limit (🔑 to set one)'}`;
@@ -1169,7 +1169,7 @@ function paintTrade() {
     const e = fin(ask) && fin(fair) ? fair - ask : null;
     $(id).textContent = `BUY ${side.toUpperCase()}${fin(ask) ? ` ${cents(ask)}` : ''}${fin(e) ? ` · ${e >= 0 ? '+' : '−'}${Math.abs(e * 100).toFixed(0)}` : ''}`;
     const paperMg = mg.on && !mg.real; // a paper martingale bet needs no key and no model, only a price
-    const locked = paperMg ? jt.today?.paper?.locked : jt.today?.real?.locked; // the daily loss limit (journal.py)
+    const locked = paperMg ? jt.today?.paper?.locked : false; // real taps are the owner's own: no daily loss lock (trade.is_hand, 2026-12-08)
     $(id).disabled = locked || (paperMg ? !mgAsk(side) : !ok || !fin(fair) || !fin(ask)); // no live app ask: no buy
     $(id).classList.toggle('locked', !!locked);
     $(id).classList.toggle('edge', fin(e) && e >= minE);
@@ -1178,7 +1178,7 @@ function paintTrade() {
     $(id).textContent = `BUY ${side.toUpperCase()} MKT${fin(ask) ? ` ${cents(ask)}` : ''}`;
     // the owner, 2026-11-20: "i want martingale to be used in market". With Martingale ON the MKT buttons buy the
     // martingale step's stake at market (paper or real, per the Real money tick); the same caps apply.
-    const paperMg = mg.on && !mg.real, locked = paperMg ? jt.today?.paper?.locked : jt.today?.real?.locked;
+    const paperMg = mg.on && !mg.real, locked = paperMg ? jt.today?.paper?.locked : false; // real taps: no lock (2026-12-08)
     $(id).disabled = locked || (paperMg ? !mgAsk(side) : !ok);
     $(id).classList.toggle('locked', !!locked);
   }

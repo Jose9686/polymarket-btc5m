@@ -389,6 +389,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             j = json.loads(self.rfile.read(n))
             if not isinstance(j, dict):
                 raise trade.Refused("bad request")
+            j["hand"] = True  # from the page: the owner's own tap (trade.is_hand), never a server bot, which calls trade in-process
+            j.pop("server", None)  # only an in-process bot may say it is the server
             if what == "trade-settings":
                 out = trade.save_settings(j)
             elif what == "quote":

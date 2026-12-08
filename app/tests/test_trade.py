@@ -252,6 +252,56 @@ class Gates(Base):
         self.assertEqual(f["state"], "ORDER_STATE_FILLED")
 
 
+
+class HandNoLimits(Base):
+    """the owner, 2026-12-08: "when i trade i have no restrictions". His own page taps skip every money limit; bots keep theirs."""
+    def req(self, **k):
+        r = {"slug": SLUG, "side": "Up", "action": "BUY", "qty": 1000, "limit": 0.75, "nonce": "abcdefgh12", "hand": True}
+        r.update(k); return r
+
+    def strict(self):
+        s = trade.save_settings({"live": True, "max_usd": 5, "daily_loss": 10, "daily_hard_loss": 20})
+        s["mg_max"] = 10.0; s["mg_ystop"] = True
+        return s
+
+    def test_hand_buy_skips_every_money_limit(self):
+        s = self.strict()
+        trade._last_order[0] = time.time()  # a bot just ordered: the one-a-second pace does not apply to him
+        with mock.patch.object(trade.journal, "check_buy", side_effect=trade.journal.Refused("daily loss limit hit")), \
+             mock.patch.object(trade, "ystop", return_value=(10.0, -50.0)), \
+             mock.patch.object(trade.journal, "window_at_risk_after", return_value=9999.0), \
+             mock.patch.object(orderstate, "blocking", return_value=[{"action": "BUY", "side": "Up", "slug": SLUG, "state": "UNKNOWN"}]):
+            self.assertEqual(trade.check(self.req(), s, None, 0.01)[3], 1000)  # $750, over the $5 max, every lock on
+            for strat in ("manual", "follow", "peak", "martingale"):
+                trade.check(self.req(strategy=strat), s, None, 0.01)
+            # the same order from a bot is refused
+            for bot in ({"hand": None}, {"auto": True}, {"server": True}, {"strategy": "advisor"}, {"strategy": "s2"}):
+                with self.assertRaises(trade.Refused):
+                    trade.check(self.req(**bot), s, None, 0.01)
+
+    def test_hand_keeps_integrity_checks(self):
+        s = self.strict()
+        with self.assertRaisesRegex(trade.Refused, "OFF"):
+            trade.check(self.req(), trade.save_settings({"live": False}), None, 0.01)
+        s = self.strict()
+        for bad, why in (({"slug": "nope"}, "crypto"), ({"side": "Sideways"}, "side"), ({"nonce": "x"}, "confirm id"),
+                         ({"limit": 1.2}, "1c and 99c"), ({"limit": 0.755}, "tick"), ({"qty": 0}, "nothing"),
+                         ({"action": "SELL", "qty": 11}, "hold")):
+            with self.assertRaisesRegex(trade.Refused, why):
+                trade.check(self.req(**bad), s, {"side": "Up", "qty": 10, "cost": 7} if bad.get("action") else None, 0.01)
+        trade._seen["abcdefgh12"] = time.time()
+        with self.assertRaisesRegex(trade.Refused, "already sent"):
+            trade.check(self.req(), s, None, 0.01)
+
+    def test_hand_quote_has_no_per_order_max(self):
+        trade.save_settings({"live": True, "max_usd": 5})
+        asks = [(0.74, 500.0)]
+        p = trade.quote({"slug": SLUG, "side": "Up", "action": "BUY", "usd": 100, "market": True, "hand": True}, book=(BIDS, asks), meta=(0.01, 1.0), pos=None)["plan"]
+        self.assertFalse(p["capped_by_max"]); self.assertGreater(p["qty"] * p["limit"], 90)
+        p = trade.quote({"slug": SLUG, "side": "Up", "action": "BUY", "usd": 100, "market": True}, book=(BIDS, asks), meta=(0.01, 1.0), pos=None)["plan"]
+        self.assertTrue(p["capped_by_max"]); self.assertLessEqual(p["qty"] * p["limit"], 5 + 1e-9)
+
+
 if __name__ == "__main__":
     unittest.main()
 

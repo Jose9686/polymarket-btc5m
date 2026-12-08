@@ -307,11 +307,11 @@
     <h4>Trading (Buy / Sell buttons) · saves as soon as you change it</h4>
     <label class="acct-c"><input id="ts-live" type="checkbox"> <b>Live trading ON</b> (off = the buttons only show a quote)</label>
     <input id="ts-onetap" type="checkbox" hidden checked>
-    <label class="acct-l">Most per order ($)<input id="ts-max" type="number" inputmode="decimal" min="1" max="1000" step="1"></label>
+    <label class="acct-l">Most per order for the bots ($; your own taps have no maximum)<input id="ts-max" type="number" inputmode="decimal" min="1" max="1000" step="1"></label>
     <label class="acct-l">Least edge to buy (points: fair minus price)<input id="ts-edge" type="number" inputmode="decimal" min="0" max="20" step="0.5"></label>
     <label class="acct-l">Sell floor (points under the best bid a sell may go)<input id="ts-floor" type="number" inputmode="decimal" min="1" max="50" step="1"></label>
     <label class="acct-l">Price room (¢ a buy may pay over the quote, or a sell take under it, if the price moves before it fills; never past the cap or floor)<input id="ts-slip" type="number" inputmode="decimal" min="0" max="20" step="1"></label>
-    <label class="acct-l">Daily loss limit ($, 0 = none). Once today's settled losses reach it, Buy and Martingale lock until midnight Chicago; Sell still works. Real and paper bets count separately.<input id="ts-loss" type="number" inputmode="decimal" min="0" max="10000" step="1"></label>
+    <label class="acct-l">Daily loss limit ($, 0 = none). Once today's settled losses reach it, the bots stop buying until midnight Chicago; your own taps are never locked. Real and paper bets count separately.<input id="ts-loss" type="number" inputmode="decimal" min="0" max="10000" step="1"></label>
     <p><button id="ts-save" class="tbtn small">Save trading settings</button> <span id="ts-msg"></span></p>
     <p class="muted"><b>How the best price is found.</b> When you tap, our server reads the order book fresh from Polymarket US. A buy takes the cheapest offers first and climbs until your dollars are spent or the next offer is above the cap (the model's fair chance minus the least edge: fair 76% and edge 1 means never above 75¢). A sell takes the highest bids first and steps down until your shares are sold or the next bid is more than the sell floor under the best one. The order goes out as a limit at the worst price of that walk and is immediate-or-cancel, so it fills at that price or better at once, and anything that can't fill is cancelled. If the price moved since the quote, it fills less or not at all; it never pays more.</p>
   </div>

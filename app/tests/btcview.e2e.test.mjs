@@ -738,6 +738,8 @@ test('martingale paper bet: sized, confirmed, settled on the official result', {
   await page.click('#mg-real'); await page.click('#mg-auto');
   // the owner, 2026-11-20: "i dont want a second window" - one tap places it; no pop-up, the line under the buttons says so
   // the owner, 2026-11-20: "i want martingale to be used in market" - the MKT buttons stay live with Martingale ON (no key needed on paper)
+  // the button is enabled by the next paint once the martingale ask is in: wait for it rather than reading it in the same tick
+  await page.waitForFunction(() => document.getElementById('tr-mkt-up')?.disabled === false, null, { timeout: 15000 }).catch(() => {});
   assert.equal(await page.$eval('#tr-mkt-up', (e) => e.disabled), false, 'BUY UP MKT works with Martingale ON');
   await page.click('#tr-mkt-up');
   await page.waitForFunction(() => /Paper bet placed/.test(document.getElementById('tr-msg').textContent)); // the journal post goes first

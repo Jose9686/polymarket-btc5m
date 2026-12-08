@@ -94,13 +94,57 @@ cd app && for t in tests/*.test.mjs; do node --test "$t"; done      # JS tests (
 cd replay/wod_replay && python3 -m unittest test_wod_replay test_live_harness
 ```
 
+## Backtesting
+
+The backtest runs the **same Auto and S2 code the server runs** (`app/mgauto.py`, `app/s2live.py`) on past 5-minute
+windows, with a fake exchange, fake clock and fake journal, so nothing can place an order or read a key. Everything it
+downloads is public; no API key is needed.
+
+**1. Download the windows** (every taker trade of each Polymarket BTC 5-minute window, plus the official result):
+
+```
+python3 replay/wod_replay/fetch_intl6m.py --start 2026-12-01 --end 2026-12-07 --out ~/data/tape -j 8
+```
+
+**2. Download BTC prices** (Binance 1-second candles, checksummed):
+
+```
+python3 replay/get_binance_1s.py --start 2026-12-01 --end 2026-12-07 --out ~/data/binance_1s
+```
+
+**3. Run it** (`pip install numpy` first). `--variant` is one of `live`, `one_switch`, `no_late_near_switch`,
+`one_switch_and_no_late_near`; run each variant you want in its own command:
+
+```
+python3 replay/wod_replay/six_months.py run --variant live --tape ~/data/tape --binance ~/data/binance_1s \
+    --settings replay/settings_example.json --out ~/data/runs --start 2026-12-01 --end 2026-12-07
+```
+
+One day of windows takes about 4 minutes. Useful options: `--cash 500` (starting balance, default 384), `--latency-ms 1000` (how long an order takes to reach the exchange),
+`--no-s2` (Auto only), `--lag 2` (seconds the trade tape trails BTC; by default it is measured each day). Copy
+`replay/settings_example.json` and change the numbers to test your own settings. That file is for the backtest only:
+the live server keeps its settings in `~/.polybot/polyus_trade.json`, set from the page.
+
+**4. Read the results:**
+
+```
+python3 replay/wod_replay/six_months.py report --out ~/data/runs --runs ~/data/report
+```
+
+This writes `report.md` (readable) and `report.json` into a new folder under `~/data/report`: every variant's daily
+results and a train / holdout split. Each settled window is also one
+line in `~/data/runs/<variant>.jsonl`.
+
+Notes: the history comes from Polymarket's international market (the one with public trade history), charged at Polymarket
+US's fee. A longer period works the same way; downloads are resumable. `replay/wod_replay/wod.py` (minute-level and
+order-book replays) and `replay/system_replay/` (replays on recorded order books) need data you record yourself with
+`paper/poly5m_ticks.py`.
+
 ## Known limitations
 
 - **Chainlink price feed:** Polymarket retired its free real-time Chainlink feed (RTDS) at the end of Nov 2026. The window
   view and Auto fall back to Coinbase BTC-USD; `app/pbstream.py` can relay Polymarket's newer PolyBolt feed if you add
   CLOB credentials (and a Chainlink key) in `~/.polybot/polybolt.json`. Polymarket US settles on CF Benchmarks BRTI
   (60-second average), which Coinbase tracks closely but not exactly.
-- **Replay tools** (`replay/`) were written against the original author's recorded data formats (per-second
-  Polymarket books and Binance 1-second BTC); you need to record or download your own data to run them.
 - Code comments are a working log: they quote the dates and reasons each rule was added, and refer to pull requests in
   the original private repository.

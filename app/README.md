@@ -43,11 +43,11 @@ and the chart. **Details** shows every number below (and the window average, ±2
 | Polymarket Up | the live book: midpoint, or the last trade when the spread is over 10¢ | js/orderbook.js `displayed` |
 | Gap | Polymarket − model, in points; flagged (yellow, beep, vibrate) at 5+ | `oddsGap()` |
 | Window avg | time-weighted average of the window's Chainlink ticks (Chainlink has no volume, so not a VWAP) | `twap()` |
-| Signals | the paper trader's S1 / S2 rules with the real Polymarket asks, S1 stop at a 30¢ bid | `SignalEngine`, UNPROVEN |
+| Signals | the paper trader's S1 / S2 rules with the real Polymarket asks, S1 stop at a 30¢ bid | `SignalEngine` |
 | Gap log | after each window, whether the side Polymarket priced below the model won, by the Chainlink tick at the close | localStorage, this device only |
 
 The model is a random walk with a small drift: an estimate, not a forecast. The signals copy the paper trader
-(paper/poly5m_papertrade.py) and have no verdict yet. The chart starts when the page opens (Chainlink has no
+(paper/poly5m_papertrade.py). The chart starts when the page opens (Chainlink has no
 history endpoint the browser can read), so the first window after opening may lack its first seconds.
 
 ### Whole-window and next-window forecasts, chart patterns (the owner 2026-11-20)

@@ -5,12 +5,7 @@ watches each 5-minute window, decides when and which side to buy, sizes the bets
 Polymarket US account through its API. It includes a phone-friendly live chart ("window view"), a trade journal with
 daily loss limits, a paper-trading mode, a public-data paper trader, and the replay/backtest tools used to test rules.
 
-> **Read this first: there is no proven edge.** Every pre-registered test run on this system (six months of
-> international Polymarket data, a month of Polymarket US order books, whole-system replays with realistic delays)
-> found **no strategy that reliably beats fees**. Replays that look profitable lose that profit once a 1–2 second
-> execution delay is modelled. The original author's live real-money trading with this code **lost money**. This is
-> a research and engineering project, published so others can study or build on it. It is **not financial advice**,
-> it comes with **no warranty** (see LICENSE), and you can lose everything you put in. Start in paper mode.
+> Software provided as-is, with no warranty (see LICENSE). It is not financial advice, and trading carries risk.
 
 ## What's in here
 
@@ -25,7 +20,7 @@ daily loss limits, a paper-trading mode, a public-data paper trader, and the rep
 | `app/btc.html`, `app/js/` | Window view: live BTC price vs the window's strike, model probability, Polymarket book, Auto controls and settings. `index.html` is a general Polymarket chart with indicators. |
 | `app/advisor.py`, `autotune.py`, `alerts.py`, `predlog.py`, `patterns.py`, `xfollow.py` | Advisor shadow book, setting auto-tuner, ntfy phone alerts, prediction log, chart patterns, a paper-only crossing test. |
 | `app/coinauto.py` | The same idea on other coins/commodities listed on Polymarket US (all off by default). |
-| `app/wallets.py`, `btcwhales.py` | Read-only whale/trader-rating tools (info only, no edge found). |
+| `app/wallets.py`, `btcwhales.py` | Read-only whale/trader-rating tools (info only). |
 | `paper/` | `poly5m_papertrade.py`: a standalone paper trader on public feeds (S1/S2 rules); `poly5m_ticks.py`: tick recorder. |
 | `scripts/poly5m_data.py`, `research/btc5m_data/` | Public-data downloader and a six-month BTC 5-minute candles + Polymarket odds dataset (Apr–Oct 2026). |
 | `replay/` | Whole-system replay harnesses that run the live `mgauto.Auto` on recorded windows with fake exchange and clock. |
@@ -110,15 +105,3 @@ cd replay/wod_replay && python3 -m unittest test_wod_replay
   end-to-end test in `replay/wod_replay/test_live_harness.py` is out of date with the live code.
 - Code comments are a working log: they quote the dates and reasons each rule was added, and refer to pull requests in
   the original private repository.
-
-## What the research found (summary)
-
-- No entry signal (advisor model, momentum, whale following, order-book walls, wallet ratings) beat the market price
-  out of sample after fees.
-- Martingale/recovery sizing changes the shape of results (many small wins, rare large losses), not the expectation.
-  Capped martingales lost over six months of data.
-- The late-favourite rule (S2) was the best paper result over one week, but the sample is small and later checks did
-  not confirm an edge.
-- Apparent replay profits came from assuming zero execution delay; with a realistic 1–2 s delay they disappear.
-
-Use this to learn how such a system is built and tested, not as a money machine.

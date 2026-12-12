@@ -27,6 +27,7 @@ class Base(unittest.TestCase):
         for p in self.p:
             p.start()
         journal._fold_cache.update(key=None, val=None)
+        journal._recent_cache.update(key=None, val=None)
         trade._seen.clear(); trade._last_order[0] = 0.0; orderstate.reset(); orderstate.FILE = None
 
     def tearDown(self):

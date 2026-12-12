@@ -82,6 +82,7 @@ class _Account(types.ModuleType):
     """Stand-in for app/account.py: no key, no signer, answers from the simulated ledger."""
     API = "sim://account"
     KEYFILE = "/nonexistent"
+    SHADOW = False  # account.SHADOW (the paper-only shadow copy, 2026-12-11): the replay is never that copy
 
     def __init__(self):
         super().__init__("account")
@@ -89,6 +90,9 @@ class _Account(types.ModuleType):
 
     def configured(self):
         return True
+
+    def forget_reads(self):  # account.forget_reads (shared reads, 2026-12-11): the simulated ledger is always fresh
+        pass
 
     def read(self, what, now_ms=None):
         if self.ledger is None:

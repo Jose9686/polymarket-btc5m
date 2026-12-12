@@ -20,6 +20,11 @@ daily loss limits, a paper-trading mode, a public-data paper trader, and the rep
 | `app/btc.html`, `app/js/` | Window view: live BTC price vs the window's strike, model probability, Polymarket book, Auto controls and settings. `index.html` is a general Polymarket chart with indicators. |
 | `app/advisor.py`, `autotune.py`, `alerts.py`, `predlog.py`, `patterns.py`, `xfollow.py` | Advisor shadow book, setting auto-tuner, ntfy phone alerts, prediction log, chart patterns, a paper-only crossing test. |
 | `app/coinauto.py` | The same idea on other coins/commodities listed on Polymarket US (all off by default). |
+| `app/ddown.py` | **Double down**: a second bet on Auto's side when the window is going strongly its way (paper and real switches, off by default). |
+| `app/late99.py` | **late99**: buys the favourite at 97–99¢ in the last minute when BTC's lead is wide enough (paper and real switches, off by default). |
+| `app/chop.py`, `chopscore.py` | **Chop score**: how choppy BTC is right now on a 1–5 scale, plus market labels, shown in the window view and logged per window. |
+| `app/httppool.py` | Kept-alive HTTPS connections for faster order-path reads; positions/balance reads are shared between the bots to stay under the rate limit. |
+| `app/shadowrelay.py` | Prices for a paper-only second copy of the server (`POLYUS_SHADOW=1`), so you can run other settings on paper beside the live one. |
 | `app/wallets.py`, `btcwhales.py` | Read-only whale/trader-rating tools (info only). |
 | `paper/` | `poly5m_papertrade.py`: a standalone paper trader on public feeds (S1/S2 rules); `poly5m_ticks.py`: tick recorder. |
 | `scripts/poly5m_data.py`, `research/btc5m_data/` | Public-data downloader and a six-month BTC 5-minute candles + Polymarket odds dataset (Apr–Oct 2026). |
@@ -61,7 +66,7 @@ daily loss limits, a paper-trading mode, a public-data paper trader, and the rep
 
 ## Turning trading on (carefully)
 
-Everything that can trade is **off by default**: `live`, `mg_auto` (Auto), `s2_live` (S2), `ca_live` (other coins).
+Everything that can trade is **off by default**: `live`, `mg_auto` (Auto), `s2_live` (S2), `ca_live` (other coins), `dd_real` (double down), `l99_real` (late99).
 Settings live on the server (`~/.polybot/polyus_trade.json`) and are edited from the page's 🔑 / settings panel.
 
 1. **Paper first.** Turn on `mg_paper` and Auto: every rule runs, fills are simulated at the live book with the real

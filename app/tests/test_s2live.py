@@ -277,3 +277,15 @@ class ApartFromMartingale(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutoAdjust(unittest.TestCase):
+    """the owner 2026-12-07 06:35Z "can we do an auto adjust": S2's stake and day cap follow the balance (switch s2_pct)."""
+    def test_sizes_from_the_balance_inside_the_limits(self):
+        import s2live
+        on = {"s2_pct": True, "s2_stake_pct": 5.0, "s2_cap_pct": 10.0}
+        self.assertEqual(s2live.scaled(on, 60), {"s2_stake": 3.0, "s2_cap": 6.0})
+        self.assertEqual(s2live.scaled(on, 400), {"s2_stake": 5.0, "s2_cap": 40.0})  # never over $5 a bet
+        self.assertEqual(s2live.scaled(on, 8), {"s2_stake": 1.0, "s2_cap": 1.0})  # never under $1
+        self.assertEqual(s2live.scaled(dict(on, s2_pct=False), 60), {})
+        self.assertEqual(s2live.scaled(on, None), {})

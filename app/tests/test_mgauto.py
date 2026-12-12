@@ -157,6 +157,28 @@ class Loop(unittest.TestCase):
         self.a.step()
         self.assertEqual(len([c for c in self.calls if c[0] == "place"]), 1)
 
+    def test_no_first_bet_at_70_to_79c(self):  # the owner 2026-12-08 22:28Z "go ahead and turn that on" (mg_skip_70s, off until switched on)
+        trade.save_settings({"live": True, "daily_loss": 100, "mg_auto": True, "mg_start": 2, "mg_max": 100, "mg_goal": 5, "mg_steps": 8, "mg_skip_70s": True})
+        mgauto.entry = lambda inp, last=None: {"side": "Up", "stake": 5, "edgeLo": 0.02, "p": 0.9}
+        trade.fetch_top = lambda slug: (0.74, 0.75)  # Up 75c
+        self.a.step()
+        self.assertFalse([c for c in self.calls if c[0] == "place"])
+        trade.save_settings({"mg_skip_70s": False})
+        self.a.step()
+        self.assertEqual(len([c for c in self.calls if c[0] == "place"]), 1)
+
+    def test_first_bet_limit_stays_at_the_decision_ask_plus_slip(self):  # loss review 2026-12-09 (mg_deccap, default ON)
+        trade.save_settings({"live": True, "daily_loss": 100, "mg_auto": True, "mg_start": 2, "mg_max": 100, "mg_goal": 5, "mg_steps": 8})
+        mgauto.entry = lambda inp, last=None: {"side": "Up", "stake": 5, "edgeLo": 0.02, "p": 0.9}
+        trade.fetch_top = lambda slug: (0.46, 0.48)  # decided at a 48c ask
+        trade.quote = lambda req: {"live": True, "tick": 0.01, "plan": {"qty": 4.0, "limit": 0.80, "best": 0.77}}  # the fresh quote ran to 77c
+        self.a.step()
+        o = [c[1] for c in self.calls if c[0] == "place"][-1]
+        self.assertEqual((o["dec_ask"], o["limit"]), (0.48, 0.51))
+        self.assertEqual(mgauto.dec_cap({"mg_deccap": False}, 0.48, 0.80), 0.80)
+        self.assertEqual(mgauto.dec_cap({}, 0.48, 0.50), 0.50)  # a lower quote limit stays
+        self.assertEqual(mgauto.dec_cap({"slip": 5}, 0.48, 0.80), 0.53)
+
     def test_no_strong_edge_boost(self):
         # the owner, 2026-11-24 23:23Z: the 5x strong-edge first bet is gone from server Auto
         trade.save_settings({"live": True, "daily_loss": 100, "mg_auto": True, "mg_start": 2, "mg_sure": 3, "mg_max": 100})
@@ -174,6 +196,14 @@ class Loop(unittest.TestCase):
         self.assertGreater(last["stake"], 6)
         self.assertAlmostEqual(last["stake"], mgauto.math.ceil(need / (1 / px - 1 - mgauto.REAL_FEE * (1 - px)) * 100) / 100, places=2)  # sized with the real fee
         self.assertEqual(last["step"], 2)
+
+    def test_with_mg_own_his_bet_is_not_autos_window(self):  # the owner 2026-12-12: Auto leaves his hand shares alone
+        trade.save_settings({"live": True, "daily_loss": 100, "mg_auto": True, "mg_start": 10, "mg_goal": 1, "mg_max": 100, "mg_steps": 8, "max_usd": 1000, "mg_extra": 0, "mg_own": True})
+        self.addCleanup(setattr, journal, "OWN_ONLY", False)
+        self.pos = {mgauto.slug_for(self.T0): {"netPositionDecimal": "-10", "cost": "6", "realized": "0"}}
+        mgauto.entry = lambda inp, last=None: {"side": "Up", "stake": 5, "edgeLo": 0.02, "p": 0.7}
+        last = self.a.step()
+        self.assertEqual((last["stake"], last["step"]), (10.0, 1))  # a plain first bet: nothing of his to win back
 
     def test_no_entry_after_4_minutes(self):
         trade.save_settings({"live": True, "daily_loss": 100, "mg_auto": True, "mg_toend": False})

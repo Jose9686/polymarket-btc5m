@@ -218,3 +218,102 @@ class Commodities(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Paper(unittest.TestCase):
+    """the owner 2026-12-08 (decision card "Paper on ETH, XRP, gold"): ca_paper puts the other coins on paper while Bitcoin stays real.
+    Orders go through every coinauto gate, fill at the live book, land in journal book "paper" as strategy coinauto, and
+    nothing is sent; no live switch or key needed; the real orders' lock and one-a-second pace are untouched."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        trade.SETTINGS_FILE = os.path.join(self.d, "trade.json")
+        journal.FILE = os.path.join(self.d, "journal.jsonl")
+        journal._fold_cache.update(key=None, val=None)
+        self.T0 = 1795000000 - 1795000000 % 900
+        self.slug = coinauto.slug_for("eth", self.T0)
+        from unittest import mock
+        self.ps = [mock.patch.object(trade, "fetch_book", return_value=([(0.94, 100.0)], [(0.95, 100.0)])),
+                   mock.patch.object(trade, "fetch_top", return_value=(0.94, 0.95)),
+                   mock.patch.object(trade, "fetch_meta", return_value=(0.01, 0.01)),
+                   mock.patch.object(trade, "PAPER_LATENCY", 0.0),
+                   mock.patch("time.time", return_value=self.T0 + 400),
+                   mock.patch.object(trade, "_post", side_effect=AssertionError("paper must never send an order")),
+                   mock.patch.object(trade.account, "configured", return_value=False)]
+        for p in self.ps:
+            p.start()
+        trade._seen.clear()
+
+    def tearDown(self):
+        for p in self.ps:
+            p.stop()
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def req(self, **k):
+        r = {"slug": self.slug, "side": "Up", "action": "BUY", "qty": 2.0, "limit": 0.97, "nonce": os.urandom(6).hex(),
+             "strategy": "coinauto", "auto": True, "server": True}
+        r.update(k)
+        return r
+
+    def test_paper_fill_booked_as_coinauto_with_live_off(self):
+        s = trade.save_settings({"live": False, "ca_live": True, "ca_paper": True, "ca_markets": {"eth": True}})
+        self.assertTrue(trade.is_paper(self.req(), s))
+        self.assertFalse(trade.is_paper(self.req(strategy="martingale"), s))  # Bitcoin Auto stays real (mg_paper off)
+        trade._last_order[0] = self.T0 + 399.9  # a real order 0.1 s ago does not block a paper one
+        out = trade.place(self.req())
+        self.assertTrue(out["paper"]); self.assertGreater(out["filled"], 0)
+        self.assertEqual(trade._last_order[0], self.T0 + 399.9)  # and the paper fill does not reset the real pace
+        fills = [e for e in journal._events() if e.get("ev") == "fill"]
+        self.assertEqual([(f["book"], f["strategy"]) for f in fills], [("paper", "coinauto")])
+        self.assertTrue(coinauto.has_bet(self.slug, book="paper")); self.assertFalse(coinauto.has_bet(self.slug))
+        with self.assertRaisesRegex(trade.Refused, "already bought"):
+            trade.place(self.req())
+        st = coinauto.day_state(self.T0 + 400, book="paper")
+        self.assertEqual(st["open_n"], 1)
+
+    def test_paper_off_means_real_path(self):
+        s = trade.save_settings({"live": True, "ca_live": True, "ca_markets": {"eth": True}})
+        self.assertFalse(trade.is_paper(self.req(), s))
+        s = trade.save_settings({"mg_paper": True})  # Bitcoin's paper switch does not put the other coins on paper
+        self.assertFalse(trade.is_paper(self.req(), s))
+
+    def test_runner_on_in_paper_without_key_or_live(self):
+        trade.save_settings({"live": False, "ca_live": True, "ca_paper": True})
+        r = coinauto.Runner(clock=lambda: self.T0 + 400, get=lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
+        r.step()
+        self.assertTrue(r.status["on"]); self.assertTrue(r.status["paper"])
+
+
+class FlatMarketSwitches(unittest.TestCase):
+    def test_git_settings_can_switch_one_market(self):
+        d = tempfile.mkdtemp()
+        trade.SETTINGS_FILE = os.path.join(d, "trade.json")
+        s = trade.save_settings({"ca_m_eth": True, "ca_m_xrp": True, "ca_m_gold": True, "ca_m_btc": True})
+        self.assertEqual({c for c, v in s["ca_markets"].items() if v}, {"eth", "xrp", "gold"})
+        s = trade.save_settings({"ca_m_xrp": False})
+        self.assertEqual({c for c, v in s["ca_markets"].items() if v}, {"eth", "gold"})
+        shutil.rmtree(d, ignore_errors=True)
+
+
+class RealFillJournal(unittest.TestCase):
+    """2026-12-09: the first 4 real other-coins fills were journaled as "manual" (place() did not know "coinauto"), so its day
+    cap, 3-loss halt and one-bet check never saw them."""
+    def test_real_fill_booked_as_coinauto(self):
+        from unittest import mock
+        d = tempfile.mkdtemp()
+        trade.SETTINGS_FILE = os.path.join(d, "trade.json"); journal.FILE = os.path.join(d, "journal.jsonl")
+        journal._fold_cache.update(key=None, val=None)
+        T0 = 1795000000 - 1795000000 % 900
+        slug = coinauto.slug_for("eth", T0)
+        trade.save_settings({"live": True, "ca_live": True, "ca_m_eth": True, "ca_stake": 1})
+        trade._seen.clear(); trade._last_order[0] = 0.0
+        resp = {"id": "X1", "executions": [{"type": "EXECUTION_TYPE_FILL", "lastShares": "1.02", "lastPx": {"value": "0.95"},
+                "commissionNotionalCollected": {"value": "0.00"}, "order": {"state": "ORDER_STATE_FILLED"}}]}
+        with mock.patch.object(trade.account, "configured", return_value=True), mock.patch.object(trade, "fetch_meta", return_value=(0.01, 0.01)), \
+             mock.patch.object(trade, "_post", return_value=(200, resp)), mock.patch.object(trade, "hands_off", return_value=None), \
+             mock.patch("time.time", return_value=T0 + 400):
+            trade.place({"slug": slug, "side": "Up", "action": "BUY", "qty": 1.02, "limit": 0.97, "nonce": "abcdefgh99",
+                         "strategy": "coinauto", "auto": True, "server": True})
+        fills = [e for e in journal._events() if e.get("ev") == "fill"]
+        self.assertEqual([(f["book"], f["strategy"]) for f in fills], [("real", "coinauto")])
+        self.assertTrue(coinauto.has_bet(slug))
+        shutil.rmtree(d, ignore_errors=True)

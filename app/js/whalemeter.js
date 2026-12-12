@@ -38,20 +38,31 @@ export class WhaleMeter {
     const recent = all.filter((p) => nowMs - p.ms <= RECENT_MS && p.ms <= nowMs);
     const out = { n: all.length, up: sum(all, 'Up'), down: sum(all, 'Down'), up30: sum(recent, 'Up'), down30: sum(recent, 'Down'), last: all[all.length - 1] || null };
     out.net = out.up - out.down; out.net30 = out.up30 - out.down30;
-    out.lean = out.net30 > 0 ? 'Up' : out.net30 < 0 ? 'Down' : out.net > 0 ? 'Up' : out.net < 0 ? 'Down' : null;
+    out.lean = verdictOf(out.up, out.down); // the whole window: the same verdict the line prints (the owner 2026-12-07)
     return out;
   }
 }
 
-const k = (v) => (v >= 1000 ? `$${(v / 1000).toFixed(1)}K` : `$${Math.round(v)}`);
-export function meterText(r, minUsd = WHALE_MIN_USD) {
-  if (!r || !r.n) return `🐋 No whale trades (≥${k(minUsd)}) yet this window`;
-  return `🐋 Whales ≥${k(minUsd)}: Up ${k(r.up)} · Down ${k(r.down)} this window · last 30 s Up ${k(r.up30)} · Down ${k(r.down30)}`;
+// Bull or bear, nothing else (the owner, 2026-12-07: "just whales are bear or bull for both markets").
+// 'Up' (bullish) or 'Down' (bearish) when one side has at least MIXED_RATIO times the other's whale dollars this window,
+// 'Mixed' when closer, null when no whale has traded. The whale page (whales.html) keeps every number.
+export const MIXED_RATIO = 1.2;
+export function verdictOf(up, down) {
+  if (!(up > 0) && !(down > 0)) return null;
+  if (up >= down * MIXED_RATIO) return 'Up';
+  if (down >= up * MIXED_RATIO) return 'Down';
+  return 'Mixed';
+}
+export const verdictWord = (v) => (v === 'Up' ? 'BULLISH 🟢' : v === 'Down' ? 'BEARISH 🔴' : v === 'Mixed' ? 'MIXED ⚪' : 'no big trades yet');
+export function meterText(r) {
+  return `🐋 Polymarket whales: ${verdictWord(r && r.n ? r.lean : null)}`;
 }
 
+const k = (v) => (v >= 1000 ? `$${(v / 1000).toFixed(1)}K` : `$${Math.round(v)}`);
 // The trader-rating bot (wallets.py, GET /api/wallets): what the 25 best-rated polymarket.com wallets have bought this window.
-// Shown only while its numbers belong to the live window. The verdict says whether the rating has passed its own test.
-export function walletText(st, start) {
+// Off the window view since 2026-12-07 (bull/bear only there): returns '' unless {show: true}.
+export function walletText(st, start, { show = false } = {}) {
+  if (!show) return '';
   const l = st && st.live, r = (st && st.rating) || {};
   const verdict = r.verdict ? ` · rating test ${r.verdict}` : '';
   if (!l || l.start !== start) return r.verdict ? `⭐ Top traders: nothing yet this window${verdict}` : '';

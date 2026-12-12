@@ -265,6 +265,7 @@ class Variants(unittest.TestCase):
         self.assertTrue(any("0.80" in s for _, s in f["lines"]))
 
 
+
 class KalshiPort(unittest.TestCase):
     """The 15-minute port: phase constants, fee rounding, book-size fills, outcome loading, spot timing, z, DST."""
 

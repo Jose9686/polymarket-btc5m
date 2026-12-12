@@ -22,8 +22,15 @@ class Base(unittest.TestCase):
         self.p = mock.patch.object(trade, "SETTINGS_FILE", os.path.join(self.d, "t.json"))
         self.p.start()
         trade._seen.clear(); trade._last_order[0] = 0.0; orderstate.reset(); orderstate.FILE = None
+        self.ho = mock.patch.object(trade, "hands_off", return_value=None)  # it reads the exchange: HandsOff tests the real one
+        self.ho.start()
+        # no test here may read the exchange: on the server a real key is saved, and a 401/429 from Polymarket once failed a deploy
+        self.nk = mock.patch.object(trade.account, "configured", return_value=False)
+        self.nk.start()
 
     def tearDown(self):
+        self.nk.stop()
+        self.ho.stop()
         self.p.stop()
 
 
@@ -539,6 +546,20 @@ class PaperMode(Base):
             self.assertIsNone(trade.own_held({"action": "SELL", "own": 0}, held, "Up"))
             self.assertEqual(trade.own_held({"action": "SELL"}, held, "Up"), held)  # a page tap: the whole position, as before
 
+    def test_auto_and_s2_never_take_opposite_sides_when_the_switch_is_on(self):
+        trade.save_settings({"live": False, "mg_auto": True, "mg_paper": True, "mg_max": 500, "s2_live": True, "mg_nocross": False})
+        self.go(qty=5, limit=0.74)  # Auto holds 5 Up
+        s = trade.settings()
+        self.assertIsNone(trade.crossed(SLUG, "Down", "s2", s))  # switch off: as before
+        s = trade.save_settings({"mg_nocross": True})
+        self.assertIn("Auto holds 5.00 Up", trade.crossed(SLUG, "Down", "s2", s))
+        self.assertIsNone(trade.crossed(SLUG, "Up", "s2", s))  # the same side is fine
+        self.assertIsNone(trade.crossed(SLUG, "Down", "martingale", s))  # Auto's own switch is Auto's business
+        self.j.add_fill("paper", "s2", SLUG, "Down", "BUY", 2, 0.25, 0.5, 0.01)
+        self.assertIsNone(trade.crossed(SLUG, "Up", "s2", s))
+        with self.assertRaisesRegex(trade.Refused, "S2 holds 2.00 Down"):
+            self.go(qty=2, limit=0.76)  # Auto's next Up buy now meets S2's Down
+
     def test_sell_uses_the_paper_position(self):
         trade.save_settings({"live": False, "mg_auto": True, "mg_paper": True, "mg_max": 500})
         self.go(qty=5, limit=0.74)
@@ -650,3 +671,152 @@ class PaperScenarios(unittest.TestCase):
         self.assertEqual(r["filled"], r["scenarios"]["realistic"][0])
         self.assertEqual(set(r["scenarios"]), {"optimistic", "realistic", "stressed"})
         self.assertEqual(r["scenarios"]["optimistic"][0], 15)
+
+
+class HandsOff(Base):
+    """the owner 2026-12-07 04:19Z "dont trade when im trading tho": no real bot buy in a window he is in, or within 10 min after."""
+    T = AdvisorGates.T0 + 60
+
+    def setUp(self):
+        super().setUp()
+        import journal
+        self.j = journal
+        self.jp = mock.patch.object(journal, "FILE", os.path.join(self.d, "journal.jsonl")); self.jp.start()
+        self.ho.stop()
+        trade._his.update(at=0.0, slugs=set())
+
+    def tearDown(self):
+        trade._his.update(at=0.0, slugs=set())
+        self.ho.start()
+        self.jp.stop(); super().tearDown()
+
+    def pos(self, net):
+        return mock.patch.object(trade.account, "read", return_value=(200, json.dumps({"positions": {SLUG: {"netPositionDecimal": net}} if net else {}}).encode()))
+
+    def test_his_app_bet_keeps_the_bots_out_then_cools_off(self):
+        s = {"mg_handsoff": True}
+        with self.pos(0):
+            self.assertIsNone(trade.hands_off(SLUG, s, self.T))
+        with self.pos(3.0):
+            self.assertIn("of your own", trade.hands_off(SLUG, s, self.T))
+        with self.pos(0):
+            self.assertIn("trading this window", trade.hands_off(SLUG, s, self.T + 5))
+            other = SLUG[:-5] + "2355z"
+            self.assertIn("min ago", trade.hands_off(other, s, self.T + 300))
+            self.assertIsNone(trade.hands_off(other, s, self.T + 5 + 601))
+
+    def test_the_bots_own_shares_are_not_his(self):
+        s = {"mg_handsoff": True}
+        self.j.add_fill("real", "martingale", SLUG, "Up", "BUY", 2, 0.5, 1.0, 0.01, at=self.T - 30)
+        self.j.add_fill("real", "s2", SLUG, "Up", "BUY", 2, 0.97, 1.94, 0.0, at=self.T - 20)
+        with self.pos(4.0):
+            self.assertIsNone(trade.hands_off(SLUG, s, self.T))
+        with self.pos(-1.0):
+            self.assertIsNotNone(trade.hands_off(SLUG, s, self.T))
+
+    def test_a_lagging_book_right_after_our_fill_is_not_his(self):
+        self.j.add_fill("real", "martingale", SLUG, "Up", "BUY", 2, 0.5, 1.0, 0.01, at=self.T - 3)
+        with self.pos(0):
+            self.assertIsNone(trade.hands_off(SLUG, {"mg_handsoff": True}, self.T))
+
+    def test_a_page_tap_and_the_switch(self):
+        self.j.add_fill("real", "manual", SLUG, "Up", "BUY", 2, 0.5, 1.0, 0.01, at=self.T - 30)
+        with self.pos(2.0):
+            self.assertIn("tapped", trade.hands_off(SLUG, {"mg_handsoff": True}, self.T))
+            self.assertIsNone(trade.hands_off(SLUG, {"mg_handsoff": False}, self.T))
+
+    def test_place_refuses_a_bot_buy_and_leaves_his_tap_alone(self):
+        trade.save_settings({"live": True, "mg_auto": True, "mg_max": 500})
+        req = {"slug": SLUG, "side": "Up", "action": "BUY", "qty": 2, "limit": 0.76, "nonce": "handsoff-1", "strategy": "martingale", "auto": True, "server": True}
+        with mock.patch.object(trade.account, "configured", return_value=True), mock.patch.object(trade, "fetch_meta", return_value=(0.01, 1.0)), \
+                mock.patch("time.time", return_value=self.T), mock.patch.object(trade, "_post", side_effect=AssertionError("must not send")), self.pos(3.0):
+            with self.assertRaisesRegex(trade.Refused, "bots stay out"):
+                trade.place(req)
+
+
+class OwnOnly(HandsOff):
+    """the owner 2026-12-12 (0835z: Auto sold 12.51 Down he had bought by hand; 09:04Z "Yes but let's say like the end of the
+    window auto can add on to it"): switch mg_own. His shares are never Auto's; the bots add to his side only late."""
+    W0 = 1795096800  # SLUG's window start, 2026-11-19 14:00Z
+
+    def tearDown(self):
+        self.j.OWN_ONLY = False
+        super().tearDown()
+
+    def test_his_taps_are_not_autos_shares(self):
+        self.j.add_fill("real", "manual", SLUG, "Down", "BUY", 12.51, 0.8, 10.0, 0.1, at=self.T - 30, auto=False)
+        self.j.add_fill("real", "martingale", SLUG, "Up", "BUY", 2, 0.5, 1.0, 0.01, at=self.T - 20)
+        self.assertEqual(self.j.window_real(SLUG)["legs"], {"Down": 12.51, "Up": 2})  # switch off: as before
+        self.j.OWN_ONLY = True
+        w = self.j.window_real(SLUG)
+        self.assertEqual((w["legs"], w["n"], w["usd"]), ({"Up": 2}, 1, 1.0))
+        self.assertEqual(self.j.window_real(SLUG, only="manual")["legs"], {"Down": 12.51})
+        self.j.add_fill("real", "manual", SLUG, "Down", "SELL", 12.51, 0.8, 10.0, 0.1, at=self.T - 5, auto=False)
+        w = self.j.window_real(SLUG)
+        self.assertEqual((w["legs"], w["sold"], w["tap_sold_at"]), ({"Up": 2}, 0.0, self.T - 5))  # his sale is not Auto's money; the tap is noted
+
+    def test_settings_turn_it_on_and_off(self):
+        trade.save_settings({"mg_own": True})
+        self.assertTrue(self.j.OWN_ONLY)
+        trade.save_settings({"mg_own": False})
+        trade.settings()
+        self.assertFalse(self.j.OWN_ONLY)
+
+    def test_bots_add_to_his_side_only_late(self):
+        s = {"mg_handsoff": True, "mg_own": True}
+        early, late = self.W0 + 60, self.W0 + 200
+        with self.pos(3.0):  # he holds 3 Up from the app
+            self.assertIn("only from 3:00", trade.hands_off(SLUG, s, early, side="Up"))
+            self.assertIn("would cancel against it", trade.hands_off(SLUG, s, early, side="Down"))
+            self.assertIsNone(trade.hands_off(SLUG, s, late, side="Up"))
+            self.assertIn("would cancel against it", trade.hands_off(SLUG, s, late, side="Down"))
+            self.assertIn("bots stay out", trade.hands_off(SLUG, {"mg_handsoff": True}, late, side="Up"))  # switch off: as before
+        with self.pos(0):  # he sold out again: nothing of his to add to
+            self.assertIn("bots stay out", trade.hands_off(SLUG, s, late, side="Up"))
+
+    def test_no_ten_minute_wait_in_the_next_window(self):  # the owner 09:19Z: "just do it on the next window"
+        s = {"mg_handsoff": True, "mg_own": True}
+        other = SLUG[:-5] + "1405z"
+        with self.pos(3.0):
+            self.assertIsNotNone(trade.hands_off(SLUG, s, self.W0 + 60, side="Up"))
+        with self.pos(0):
+            self.assertIsNone(trade.hands_off(other, s, self.W0 + 310, side="Up"))
+            self.assertIn("min ago", trade.hands_off(other, {"mg_handsoff": True}, self.W0 + 310, side="Up"))  # switch off: the wait stands
+
+    def test_a_bot_add_does_not_change_whose_side_it_is(self):
+        s = {"mg_handsoff": True, "mg_own": True}
+        late = self.W0 + 200
+        self.j.add_fill("real", "manual", SLUG, "Down", "BUY", 5, 0.8, 4.0, 0.1, at=late - 100, auto=False)
+        self.j.add_fill("real", "late99", SLUG, "Down", "BUY", 2, 0.97, 1.94, 0.0, at=late - 30)
+        with self.pos(-7.0):
+            self.assertIsNone(trade.hands_off(SLUG, s, late, side="Down"))
+            self.assertAlmostEqual(trade.his_net(SLUG, late), -5.0)
+
+    def test_unreadable_positions_refuse(self):
+        s = {"mg_handsoff": True, "mg_own": True}
+        self.j.add_fill("real", "manual", SLUG, "Up", "BUY", 2, 0.5, 1.0, 0.01, at=self.W0 + 100, auto=False)
+        with mock.patch.object(trade.account, "read", return_value=(429, b"")):
+            with self.assertRaisesRegex(trade.Refused, "could not read"):
+                trade.hands_off(SLUG, s, self.W0 + 200, side="Up")
+
+
+class FreshAtTheSend(Base):
+    """Loss review 2026-12-07 (real 1900z): decided Up at 75c, filled at 32c half a second later, Down won."""
+    def test_a_collapsing_side_gets_no_first_bet(self):
+        req = {"rule": "edge", "price": 0.75}
+        with mock.patch.object(trade, "LIVE_TOP", lambda slug: {"bid": 0.37, "ask": 0.44}):
+            self.assertIn("fell from 75c to 44c", trade.fell(SLUG, "Up", req, {}))
+            self.assertIsNone(trade.fell(SLUG, "Up", req, {"mg_fresh": False}))
+            self.assertIsNone(trade.fell(SLUG, "Up", {"rule": "recover", "price": 0.75}, {}))  # switches are not checked
+            self.assertIsNone(trade.fell(SLUG, "Up", {"rule": "edge", "price": 0.50}, {}))  # 6c lower: inside the room
+            self.assertIn("fell from 75c to 63c", trade.fell(SLUG, "Down", req, {}))  # Down's ask is 1 - Up's bid
+        with mock.patch.object(trade, "LIVE_TOP", lambda slug: {"bid": 0.80, "ask": 0.82}):
+            self.assertIsNone(trade.fell(SLUG, "Up", req, {}))  # a higher ask is the limit's job
+        with mock.patch.object(trade, "LIVE_TOP", lambda slug: None):
+            self.assertIsNone(trade.fell(SLUG, "Up", req, {}))  # no fresh socket price: as before
+
+    def test_the_decisions_own_ask_wins_over_the_books_price(self):
+        """2026-12-08 0110z: the REST book said 41c while the socket, which the decision read, said 59c."""
+        with mock.patch.object(trade, "LIVE_TOP", lambda slug: {"bid": 0.58, "ask": 0.60}):
+            self.assertIsNone(trade.fell(SLUG, "Up", {"rule": "edge", "price": 0.75, "dec_ask": 0.61}, {}))  # a stale high book is not a fall
+            self.assertIn("fell from 75c to 60c", trade.fell(SLUG, "Up", {"rule": "edge", "price": 0.41, "dec_ask": 0.75}, {}))

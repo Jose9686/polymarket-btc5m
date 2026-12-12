@@ -14,7 +14,10 @@ import { PolymarketAPI } from './api.js';
 import { LiveFeed } from './ws.js';
 import { OrderBook } from './orderbook.js';
 import { ChainlinkFeed } from './rtds.js';
-import { speedSeries, speedEvents, speedText } from './speed.js';
+import { declutter } from './declutter.js';
+import { emaSeries, rsiSeries, macdSeries, bollSeries, vwapSeries, cvdSeries, volumeProfile, openingRange, bigTrades } from './ta.js';
+import { speedSeries, speedEvents, speedText, speedProjection, projectionScore } from './speed.js';
+import { guideCall } from './guidemodel.js';
 import { TIMEFRAMES, tfLabel, bucket, addTick, buildCandles, trimTicks } from './tfcandles.js';
 import { StrikeTracker, STRIKE_RANK, strikeFromTicks } from './strike.js';
 import { windowStart, slugFor, coinName, COINS } from './recurring.js';
@@ -28,7 +31,7 @@ import { MODEL_DEFAULTS, MODEL_VERSION, model, appModel, appBasis, cone, oddsGap
 const IV = new URLSearchParams(location.search).get('iv') === '15m' ? '15m' : '5m'; // the owner, 2026-11-19: "do for the 15 min window as well"
 const SEC = IV === '15m' ? 900 : 300;
 const KAL = '#2962ff'; // Kalshi's colour on the chart
-export const BUILD = '2026-12-08-b'; // shown in the Key, so we can tell which version a phone has
+export const BUILD = '2026-12-12-e'; // shown in the Key, so we can tell which version a phone has
 const whales = new WhaleMeter(); // info only: Auto never reads it (research/btc5m_whales_2026-12-01.md found no edge)
 let walletSt = null; // GET /api/wallets every 5 s (the trader-rating bot; info only)
 setInterval(async () => { try { const r = await fetch('/api/wallets', { cache: 'no-store' }); walletSt = r.ok ? await r.json() : null; } catch { walletSt = null; } }, 5000);
@@ -105,7 +108,7 @@ const sTwap = line({ color: C.twap });
 // 1.5 s late and once a second; Coinbase trades arrive in ~40 ms, many a second. The LIVE line runs from the last
 // Chainlink tick to now on Coinbase trades moved onto Chainlink's level (the gap measured on every Chainlink tick),
 // so the chart's right edge moves on every trade. The candles, strike and result stay Chainlink's.
-const sLive = line({ color: '#ffffff', lineWidth: 2, lastValueVisible: true, priceLineVisible: true, priceLineColor: 'rgba(255,255,255,0.55)', priceLineStyle: LineStyle.Dotted, title: 'live' });
+const sLive = line({ color: '#ffffff', lineWidth: 2, lastValueVisible: false, priceLineVisible: true, priceLineColor: 'rgba(255,255,255,0.55)', priceLineStyle: LineStyle.Dotted, title: 'live' }); // no axis label (the owner, 2026-12-12: "can we get rid of this"): the green candle tag already shows the price
 const LIVE = { basis: null, n: 0, pts: [], cb: [], clSec: 0, at: 0 };
 // Each window's strike drawn only across that window, so past windows keep theirs (the owner: "it keeps going").
 const sStrike = line({ color: C.strike, lineWidth: 2 });
@@ -140,27 +143,190 @@ const oKal = oLine({ color: KAL, lineWidth: 2, title: 'Kalshi Up', visible: IV =
 oUp.createPriceLine({ price: 50, color: TV.border, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false });
 sPoly.createPriceLine({ price: 50, color: TV.border, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false });
 const markers = createSeriesMarkers(sPrice, []);
+// The model's call for the close, at the end of the cone (the owner, 2026-12-07: "more of your prediction of where you're thinking it's
+// going to go, especially in the chart"). A guide: the model's fair chance, not a proven edge.
+const coneMarks = createSeriesMarkers(sMid, []);
+// Where the model expects the window to end (the owner, 2026-12-07: "a horizontal line on where it's going to end"): the cone's
+// centre at the close, as a dashed line across the chart with its price on the axis. Updated every second. A guide.
+let endLine = null;
 const gapMarkers = createSeriesMarkers(sPoly, []);
 try { chart.panes()[1]?.setHeight(Math.round(($('chart').clientHeight || 400) * 0.28)); } catch {}
-// Speed panel (the owner, 2026-12-04: "an analyzer the rate is going and when it will change direction"): $/s of the candles shown,
-// bright bars = speeding up, faded = slowing; markers where the move faded or turned. Describes what happened; the edge study
-// found speed and slowing did not predict turns out of sample, and the legend says so.
-const SPD = { up: TV.up, 'up-slow': 'rgba(8,153,129,0.38)', down: TV.down, 'down-slow': 'rgba(242,54,69,0.38)', flat: TV.text };
-const sSpeed = chart.addSeries(HistogramSeries, { priceFormat: { type: 'custom', formatter: (v) => `${v >= 0 ? '' : '−'}$${Math.abs(v).toFixed(2)}/s`, minMove: 0.01 },
-  lastValueVisible: true, priceLineVisible: false, title: '$/s' }, 2);
-const speedMarks = createSeriesMarkers(sSpeed, []);
-try { chart.panes()[2]?.setHeight(Math.round(($('chart').clientHeight || 400) * 0.16)); } catch {}
-let speedPts = [];
+// Acceleration ON the candles (the owner, 2026-12-07: "an indicator on the actual candles on where its going to switch or where you
+// are predicting it may go not a whole seperate chart"; replaces the 2026-12-04 speed panel). On the candles: arrows where the
+// smoothed speed turned and dots where a move started to slow (what happened). Ahead of the last candle: a dotted path where the
+// current speed and its change would take the price over the next bars, a "may turn" arrow where it would stop, and a
+// "may cross" mark where it would reach the strike. A GUIDE, not a signal: tested on past windows, speed did not predict turns
+// (edge study 12-04, momentum test 12-05), so the legend scores the guide live and shows its hit rate.
+const sProj = line({ color: 'rgba(247,166,0,0.9)', lineWidth: 2, lineStyle: LineStyle.Dotted, title: '' });
+const projMarks = createSeriesMarkers(sProj, []);
+const projScore = projectionScore();
+let speedPts = [], speedCandleMarks = [];
+// The candle series carries both the trade/event markers (allMarkers) and the speed markers.
+function setPriceMarkers() {
+  const t0 = perSec.price.length ? perSec.price[0].time : Infinity;
+  // declutter (the owner's 2026-12-07 screenshot): newest 2 patterns, one labelled start/close/PEAK, labels never piled together
+  let gap = 20; try { const r = chart.timeScale().getVisibleRange(); if (r) gap = Math.max(5, (r.to - r.from) / 12); } catch {}
+  markers.setMarkers(declutter([...allMarkers.filter((x) => x.time >= t0), ...speedCandleMarks.filter((x) => x.time >= t0), ...TA.marks.filter((x) => x.time >= t0)], { gap }));
+}
 function paintSpeed() {
-  const c = perSec.price.slice(-1500);
+  const c = perSec.price.slice(-1500), lastC = c[c.length - 1];
   speedPts = speedSeries(c, { len: TF === 0 ? 8 : 3, ema: TF === 0 ? 8 : 3 });
-  sSpeed.setData(speedPts.map((p) => ({ time: p.time, value: p.v, color: SPD[p.state] })));
-  speedMarks.setMarkers(speedEvents(speedPts).slice(-40).map((e) => e.kind === 'turn'
-    ? { time: e.time, position: e.dir === 'up' ? 'belowBar' : 'aboveBar', shape: e.dir === 'up' ? 'arrowUp' : 'arrowDown', color: e.dir === 'up' ? TV.up : TV.down, text: 'turned' }
-    : { time: e.time, position: e.dir === 'up' ? 'aboveBar' : 'belowBar', shape: 'circle', color: '#f7a600', size: 0.6, text: 'slowing' }));
-  const lg = document.getElementById('lg-speed'); if (lg) lg.textContent = speedText(speedPts);
+  speedCandleMarks = speedEvents(speedPts).slice(-40).map((e) => {
+    const time = TF ? Math.floor(e.time / TF) * TF : e.time;
+    return e.kind === 'turn'
+      ? { time, position: e.dir === 'up' ? 'belowBar' : 'aboveBar', shape: e.dir === 'up' ? 'arrowUp' : 'arrowDown', color: e.dir === 'up' ? TV.up : TV.down, text: 'turned' }
+      : { time, position: e.dir === 'up' ? 'aboveBar' : 'belowBar', shape: 'circle', color: '#f7a600', size: 0.6, text: 'slowing' };
+  });
+  setPriceMarkers();
+  const nowSec = Math.floor(now() / 1000), px = LIVE.pts.length ? LIVE.pts[LIVE.pts.length - 1].value : lastC?.close;
+  if (Number.isFinite(px)) projScore.settle(nowSec, px);
+  const strike = W.tracker?.strike, inWin = W.end && nowSec < W.end;
+  const pr = lastC && Number.isFinite(px) && inWin ? speedProjection(speedPts, { price: px, nowSec: Math.max(nowSec, lastC.time + 1), horizon: Math.min(60, Math.max(20, (TF || 1) * 6)), strike: Number.isFinite(strike) ? strike : null, endSec: W.end }) : null;
+  // The tested call (research/guide_lab, 2026-12-07): the owner's indicators + the speed, right 52.9% at 30 s on the holdout where
+  // the speed path alone was 51.7%. It sets the colour and the end label; the dotted path keeps the speed's shape.
+  let call = null; try { call = inWin && TA.trades.length ? guideCall(TA.trades, nowSec, TF) : null; } catch { call = null; }
+  if (call && W.end) call.horizon = Math.min(call.horizon, Math.max(1, W.end - nowSec));
+  const callUp = call ? call.dir === 'up' : null, callPc = call ? Math.round(Math.max(call.p, 1 - call.p) * 100) : null;
+  const colorOf = (up) => (up ? 'rgba(8,153,129,0.9)' : 'rgba(242,54,69,0.9)');
+  if (pr && pr.dir !== 'flat') {
+    projScore.add(pr, px, nowSec);
+    sProj.applyOptions({ color: colorOf(call ? callUp : pr.dir === 'up') });
+    sProj.setData(pr.path.map((p) => ({ time: Math.round(p.time), value: p.value })).filter((p, i, a) => !i || p.time > a[i - 1].time));
+    const pm = [];
+    if (pr.turn) pm.push({ time: pr.turn.time, position: pr.dir === 'up' ? 'aboveBar' : 'belowBar', shape: pr.dir === 'up' ? 'arrowDown' : 'arrowUp', color: '#f7a600', text: 'may turn?' });
+    if (pr.cross) pm.push({ time: pr.cross.time, position: 'inBar', shape: 'circle', color: '#f7a600', size: 1.2, text: 'may cross strike' });
+    const end = pr.path[pr.path.length - 1], up = call ? callUp : pr.target >= px;
+    if (!pr.turn || pr.turn.time < end.time) pm.push({ time: Math.round(end.time), position: up ? 'aboveBar' : 'belowBar', shape: up ? 'arrowUp' : 'arrowDown', color: up ? TV.up : TV.down, text: call ? `${call.horizon} s: ${up ? 'up' : 'down'} ${callPc}%` : 'guide' });
+    projMarks.setMarkers(pm.sort((a, b) => a.time - b.time).filter((m, i, a) => !i || m.time > a[i - 1].time || m.text !== a[i - 1].text));
+  } else if (call && Number.isFinite(px)) {
+    // the speed is flat (no path) but the tested call still has a view: a short level line to the horizon with its label
+    const t1 = nowSec + Math.max(1, Math.round(call.horizon));
+    sProj.applyOptions({ color: colorOf(callUp) });
+    sProj.setData([{ time: nowSec, value: px }, { time: t1, value: px }]);
+    projMarks.setMarkers([{ time: t1, position: callUp ? 'aboveBar' : 'belowBar', shape: callUp ? 'arrowUp' : 'arrowDown', color: callUp ? TV.up : TV.down, text: `${call.horizon} s: ${callUp ? 'up' : 'down'} ${callPc}%` }]);
+  } else { sProj.setData([]); projMarks.setMarkers([]); }
+  const lg = document.getElementById('lg-speed');
+  if (lg) {
+    const st = projScore.stats();
+    const where = call ? ` · next ${call.horizon} s: ${callUp ? '▲ up' : '▼ down'} ${callPc}% (backtest: right ${(call.tested * 100).toFixed(1)}%, speed alone ${(call.old * 100).toFixed(1)}%)` : pr && pr.dir !== 'flat' ? ` · guide: ${pr.dir === 'up' ? '▲ up' : '▼ down'}` : '';
+    lg.textContent = `${speedText(speedPts)}${where}${pr?.turn ? ' · "may turn" tested = coin flip' : ''} · guide right ${st.n ? `${st.pct.toFixed(0)}% of last ${st.n}` : '— (scoring)'}, coin flip = 50%`;
+  }
 }
 setInterval(() => { if (!document.hidden) paintSpeed(); }, 1000);
+
+// ---------------- short-timeframe indicators (the owner, 2026-12-07: his pasted guide for 5m down to tick charts) ----------------
+// Each sits behind a chip in the indicator bar (kept in localStorage); a few are on by default so the chart stays readable.
+// Price overlays: 9/21 EMA, VWAP of the last hour with ±1/±2 sd bands, VWAP anchored at the window's start, Bollinger (20, 2)
+// with squeeze dots, the window's opening-range high/low (first 60 s), big Coinbase trades, volume at price on the right edge.
+// Panes below: RSI (7), MACD (3-10-16), cumulative volume delta for the window. Volume and buy/sell side come from Coinbase's
+// public ticker (taker side), moved onto Chainlink's level like the live line. All of it is a GUIDE: none is a tested edge on
+// these windows.
+const IND_KEY = 'polychart.btcview.ind.v1';
+const IND_DEF = { odds: true, ema: true, avwap: true, orng: true, rsi: true, vwap: false, boll: false, macd: false, cvd: false, vp: false, big: false };
+const IND = (() => { try { return { ...IND_DEF, ...JSON.parse(localStorage.getItem(IND_KEY) || '{}') }; } catch { return { ...IND_DEF }; } })();
+const TA = { trades: [], marks: [], panes: {}, orLines: [], orKey: '' };
+const ov = (opt) => line({ lineWidth: 1, ...opt });
+const sEma9 = ov({ color: '#2962ff', title: '' }), sEma21 = ov({ color: '#ff9800', title: '' });
+const sVwap = ov({ color: '#e040fb', lineWidth: 2 }), sVwU1 = ov({ color: 'rgba(224,64,251,0.4)', lineStyle: LineStyle.Dotted }), sVwD1 = ov({ color: 'rgba(224,64,251,0.4)', lineStyle: LineStyle.Dotted });
+const sVwU2 = ov({ color: 'rgba(224,64,251,0.22)', lineStyle: LineStyle.Dotted }), sVwD2 = ov({ color: 'rgba(224,64,251,0.22)', lineStyle: LineStyle.Dotted });
+const sAvwap = ov({ color: '#ffeb3b', lineWidth: 2 });
+const sBbM = ov({ color: 'rgba(120,123,134,0.8)' }), sBbU = ov({ color: 'rgba(41,98,255,0.55)' }), sBbL = ov({ color: 'rgba(41,98,255,0.55)' });
+const OVER = { ema: [sEma9, sEma21], vwap: [sVwap, sVwU1, sVwD1, sVwU2, sVwD2], avwap: [sAvwap], boll: [sBbM, sBbU, sBbL] };
+const PANE_DEF = {
+  rsi: () => { const r = chart.addSeries(LineSeries, { color: '#b388ff', lineWidth: 1, priceLineVisible: false, title: 'RSI 7', autoscaleInfoProvider: fixed100 }, chart.panes().length);
+    r.createPriceLine({ price: 70, color: TV.border, lineStyle: LineStyle.Dotted, axisLabelVisible: false }); r.createPriceLine({ price: 30, color: TV.border, lineStyle: LineStyle.Dotted, axisLabelVisible: false }); return [r]; },
+  macd: () => { const i = chart.panes().length;
+    return [chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false, title: '' }, i), chart.addSeries(LineSeries, { color: '#2962ff', lineWidth: 1, priceLineVisible: false, title: 'MACD 3-10-16' }, i), chart.addSeries(LineSeries, { color: '#ff9800', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: '' }, i)]; },
+  cvd: () => [chart.addSeries(LineSeries, { color: '#26c6da', lineWidth: 2, priceLineVisible: false, title: 'CVD BTC', priceFormat: { type: 'custom', formatter: (v) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}`, minMove: 0.01 } }, chart.panes().length)],
+};
+function syncPanes() {
+  for (const k of Object.keys(PANE_DEF)) {
+    if (IND[k] && !TA.panes[k]) { TA.panes[k] = PANE_DEF[k](); try { chart.panes()[TA.panes[k][0].getPane().paneIndex()]?.setHeight(Math.round(($('chart').clientHeight || 400) * 0.14)); } catch {} }
+    else if (!IND[k] && TA.panes[k]) { for (const x of TA.panes[k]) chart.removeSeries(x); delete TA.panes[k]; }
+  }
+  try { for (let i = chart.panes().length - 1; i > 0; i--) if (!chart.panes()[i].getSeries().length) chart.removePane(i); } catch {}
+  for (const [k, ss] of Object.entries(OVER)) for (const x of ss) x.applyOptions({ visible: !!IND[k] });
+}
+const tfBucket = () => (TF || 1);
+function paintTA() {
+  const c = perSec.price.slice(-1500), shift = fin(LIVE.basis) ? LIVE.basis : 0, nowMs = now(), ws = W.start * 1000;
+  const set = (x, d) => x.setData(d.filter((p, i, a) => !i || p.time > a[i - 1].time));
+  if (IND.ema) { set(sEma9, emaSeries(c, 9)); set(sEma21, emaSeries(c, 21)); }
+  if (IND.vwap) { const v = vwapSeries(TA.trades, nowMs - 3600000, tfBucket(), shift); set(sVwap, v.vwap); set(sVwU1, v.u1); set(sVwD1, v.d1); set(sVwU2, v.u2); set(sVwD2, v.d2); }
+  if (IND.avwap) set(sAvwap, W.start ? vwapSeries(TA.trades, ws, tfBucket(), shift).vwap : []);
+  TA.marks = [];
+  if (IND.boll) { const b = bollSeries(c, 20, 2); set(sBbM, b.mid); set(sBbU, b.up); set(sBbL, b.lo); TA.marks.push(...b.squeeze.slice(-6).map((q) => ({ time: q.time, position: 'inBar', shape: 'square', color: '#2962ff', size: 0.5, text: 'sqz' }))); }
+  if (IND.big) TA.marks.push(...bigTrades(TA.trades, ws - 120000, 1).slice(-30).map((t) => { const sec = Math.floor(t.ts / 1000); return { time: TF ? Math.floor(sec / TF) * TF : sec, position: t.side === 'buy' ? 'belowBar' : 'aboveBar', shape: 'circle', color: t.side === 'buy' ? TV.up : TV.down, size: Math.min(2, 0.5 + t.size / 4), text: '' }; }));
+  const P = TA.panes;
+  if (P.rsi) set(P.rsi[0], rsiSeries(c, 7));
+  if (P.macd) { const m = macdSeries(c, 3, 10, 16); set(P.macd[0], m.hist.map((p) => ({ ...p, color: p.value >= 0 ? 'rgba(8,153,129,0.6)' : 'rgba(242,54,69,0.6)' }))); set(P.macd[1], m.macd); set(P.macd[2], m.signal); }
+  if (P.cvd) set(P.cvd[0], W.start ? cvdSeries(TA.trades, ws, tfBucket()) : []);
+  // opening range: the window's first 60 s, drawn once known
+  const or = IND.orng && W.start ? openingRange(c, W.start, 60, Math.floor(nowMs / 1000)) : null, key = or ? `${W.start}:${or.hi}:${or.lo}` : '';
+  if (key !== TA.orKey) {
+    for (const l of TA.orLines) sPrice.removePriceLine(l);
+    TA.orLines = or ? [sPrice.createPriceLine({ price: or.hi, color: 'rgba(0,188,212,0.7)', lineWidth: 1, lineStyle: LineStyle.SparseDotted, axisLabelVisible: false, title: 'OR high' }),
+      sPrice.createPriceLine({ price: or.lo, color: 'rgba(0,188,212,0.7)', lineWidth: 1, lineStyle: LineStyle.SparseDotted, axisLabelVisible: false, title: 'OR low' })] : [];
+    TA.orKey = key;
+  }
+  paintProfile(shift, ws);
+  const lg = document.getElementById('lg-ind');
+  if (lg) {
+    const on = [['ema', '<span style="color:#2962ff">━ 9</span>/<span style="color:#ff9800">21 EMA</span>'], ['vwap', '<span style="color:#e040fb">━ VWAP 1h ±σ</span>'], ['avwap', '<span style="color:#ffeb3b">━ VWAP from window start</span>'],
+      ['boll', '<span style="color:#2962ff">━ BB 20,2 ▪ squeeze</span>'], ['orng', '<span style="color:#00bcd4">┅ opening range</span>'], ['big', '● big trades ≥1 BTC'], ['vp', '▮ volume at price']].filter(([k]) => IND[k]).map(([, h]) => h);
+    lg.innerHTML = on.length ? `${on.join(' ')} <span style="color:#787b86">· guide</span>` : '';
+  }
+}
+// Volume at price for the window, drawn on a canvas over the right edge of the price pane (a TradingView-style profile):
+// green = taker buys, red = taker sells, the busiest row (POC) brighter. Falls back to the last 5 minutes early in a window.
+function paintProfile(shift, ws) {
+  const cv = $('vp-canvas'); if (!cv) return;
+  const ctx = cv.getContext('2d'), wrap = $('chart'), dpr = window.devicePixelRatio || 1;
+  const W0 = wrap.clientWidth, H0 = (() => { try { return chart.panes()[0].getHeight(); } catch { return wrap.clientHeight; } })();
+  if (cv.width !== Math.round(W0 * dpr) || cv.height !== Math.round(H0 * dpr)) { cv.width = Math.round(W0 * dpr); cv.height = Math.round(H0 * dpr); cv.style.width = `${W0}px`; cv.style.height = `${H0}px`; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W0, H0);
+  if (!IND.vp) return;
+  let from = ws; if (TA.trades.filter((t) => t.ts >= from).length < 30) from = now() - 300000;
+  const lo0 = Math.min(...TA.trades.filter((t) => t.ts >= from).map((t) => t.price)), hi0 = Math.max(...TA.trades.filter((t) => t.ts >= from).map((t) => t.price));
+  if (!(hi0 >= lo0)) return;
+  const raw = Math.max(1, (hi0 - lo0) / 30), mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map((k) => k * mag).find((x) => x >= raw);
+  const vp = volumeProfile(TA.trades, from, step, shift); if (!vp.rows.length) return;
+  let axisW = 60; try { axisW = chart.priceScale('right').width(); } catch {}
+  const right = W0 - axisW - 2, maxW = Math.min(110, W0 * 0.22), top = Math.max(...vp.rows.map((r) => r.vol));
+  for (const r of vp.rows) {
+    const y1 = sPrice.priceToCoordinate(r.price + step), y0 = sPrice.priceToCoordinate(r.price);
+    if (y1 == null || y0 == null) continue;
+    const h = Math.max(1, Math.abs(y0 - y1) - 1), y = Math.min(y0, y1), w = (r.vol / top) * maxW, wb = r.vol ? (r.buy / r.vol) * w : 0, poc = r.price + step / 2 === vp.poc;
+    ctx.fillStyle = poc ? 'rgba(8,153,129,0.55)' : 'rgba(8,153,129,0.28)'; ctx.fillRect(right - w, y, wb, h);
+    ctx.fillStyle = poc ? 'rgba(242,54,69,0.55)' : 'rgba(242,54,69,0.28)'; ctx.fillRect(right - w + wb, y, w - wb, h);
+  }
+  const yp = sPrice.priceToCoordinate(vp.poc);
+  if (yp != null) { ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.font = '10px -apple-system, sans-serif'; ctx.textAlign = 'right'; ctx.fillText('POC', right - maxW - 4, yp + 3); }
+}
+function paintIndBar() { for (const b of document.querySelectorAll('#indbar .zb')) b.classList.toggle('on', !!IND[b.dataset.ind]); }
+document.getElementById('indbar')?.addEventListener('click', (e) => {
+  const b = e.target.closest('.zb[data-ind]'); if (!b) return;
+  IND[b.dataset.ind] = !IND[b.dataset.ind]; try { localStorage.setItem(IND_KEY, JSON.stringify(IND)); } catch {}
+  paintIndBar(); applyOdds(); paintTA(); setPriceMarkers();
+});
+// The odds chart under the price can be closed (the owner, 2026-12-07: "can i have the option to close the odds chart"). Closed, its
+// series move into the price pane hidden (they keep receiving points, so reopening shows the whole window) and the pane goes.
+const ODDS_SERIES = [sPoly, sModel, sPolyDn, sModelDn, sKal];
+function applyOdds() {
+  const inPrice = sPoly.getPane().paneIndex() === 0;
+  if (!IND.odds && !inPrice) { for (const x of ODDS_SERIES) { x.applyOptions({ visible: false }); x.moveToPane(0); } }
+  else if (IND.odds && inPrice) {
+    for (const k of Object.keys(TA.panes)) { for (const x of TA.panes[k]) chart.removeSeries(x); delete TA.panes[k]; } // the odds pane goes back right under the price
+    try { for (let i = chart.panes().length - 1; i > 0; i--) chart.removePane(i); } catch {}
+    for (const x of ODDS_SERIES) { x.moveToPane(1); x.applyOptions({ visible: x === sKal ? IV === '15m' : true }); }
+    try { chart.panes()[1]?.setHeight(Math.round(($('chart').clientHeight || 400) * 0.28)); } catch {}
+  }
+  document.body.classList.toggle('noodds', !IND.odds);
+  syncPanes();
+}
+applyOdds(); paintIndBar();
+setInterval(() => { if (!document.hidden) try { paintTA(); } catch (e) { console.warn('indicators', e); } }, 1000);
+
 
 // ---------------- state ----------------
 const W = { start: 0, end: 0, market: null, tracker: null, engine: null, books: { Up: new OrderBook(), Down: new OrderBook() }, tokens: {}, cbOpen: null, ptbTimer: null,
@@ -184,6 +350,7 @@ function openCoinbase() {
     if (m.type !== 'ticker' || !m.price) return;
     const ts = Date.parse(m.time) || now(), price = +m.price;
     cbLast = { ts, price, recv: now() };
+    if (+m.last_size > 0) { TA.trades.push({ ts, price, size: +m.last_size, side: m.side }); if (TA.trades.length > 250000 || (TA.trades.length % 1000 === 0 && TA.trades[0].ts < ts - 3700000)) TA.trades = TA.trades.filter((x) => x.ts >= ts - 3600000); }
     if (!(REF.src && now() - REF.at < 5000)) cl.fallback(ts, price); // Coinbase draws only while neither Chainlink nor the server's PolyBolt price arrives
     onLiveTrade(ts, price);
     if (!W.cbOpen && ts >= W.start * 1000 && ts < W.start * 1000 + 5000) W.cbOpen = { price, ts, src: 'first Coinbase trade' };
@@ -512,7 +679,7 @@ function setTimeframe(tf) {
   for (const m of allMarkers) { m.t0 ??= m.time; m.time = TF ? Math.floor(m.t0 / TF) * TF : m.t0; }
   allMarkers.sort((a, b) => a.time - b.time);
   refreshMarkers();
-  paintTf(); paintSpeed();
+  paintTf(); paintSpeed(); try { paintTA(); } catch {}
 }
 function paintTf() {
   for (const b of document.querySelectorAll('#tfbar .zb')) b.classList.toggle('on', +b.dataset.tf === TF);
@@ -524,7 +691,7 @@ function addMarker(m, quiet) {
   allMarkers.push(m);
   allMarkers.sort((a, b) => a.time - b.time);
   while (allMarkers.length > 200) allMarkers.shift();
-  markers.setMarkers(allMarkers.filter((x) => perSec.price.length && x.time >= perSec.price[0].time));
+  setPriceMarkers();
 }
 
 function drawStrikeSegs() {
@@ -541,7 +708,7 @@ function drawLevels() {
   const add = (price, color, title, style = LineStyle.Solid, width = 1) => price > 0 && W.lines.push(sPrice.createPriceLine({ price, color, lineWidth: width, lineStyle: style, axisLabelVisible: true, title }));
   const K = W.tracker?.strike;
   if (K) {
-    W.lines.push(sPrice.createPriceLine({ price: K, color: C.strike, lineWidth: 1, lineVisible: false, axisLabelVisible: true, title: W.us?.target ? `Strike · app ${usd(W.us.target, 2)}` : 'Strike' }));
+    W.lines.push(sPrice.createPriceLine({ price: K, color: C.strike, lineWidth: 1, lineVisible: false, axisLabelVisible: false /* the owner 2026-12-12: "and target thing"; the orange strike line stays */, title: W.us?.target ? `Strike · app ${usd(W.us.target, 2)}` : 'Strike' }));
     if (strikeSegs.get(W.start) !== K) { strikeSegs.set(W.start, K); drawStrikeSegs(); }
   }
   const kK = W.kal?.strike;
@@ -643,6 +810,16 @@ function paint() {
     const pts = m && cfg.cone !== false ? cone({ price: c.price, nowSec: sec, endSec: W.end, sigSec: m.sigSec, drift: m.drift }) : [];
     const ser = (k) => pts.map((p) => ({ time: Math.round(p.t), value: p[k] })).filter((p, i, a) => !i || p.time > a[i - 1].time);
     sMid.setData(ser('mid')); sU1.setData(ser('u1')); sD1.setData(ser('d1')); sU2.setData(ser('u2')); sD2.setData(ser('d2'));
+    const midS = ser('mid'), endPt = midS[Math.floor((midS.length - 1) * 0.75)]; // a little before the end so the label isn't cut off at the edge
+    if (endPt && m && fin(m.pUp)) {
+      const up = m.pUp >= 0.5, pc = Math.round(Math.max(m.pUp, 1 - m.pUp) * 100);
+      coneMarks.setMarkers([{ time: endPt.time, position: up ? 'aboveBar' : 'belowBar', shape: up ? 'arrowUp' : 'arrowDown', color: up ? TV.up : TV.down, text: `close: ${up ? 'UP' : 'DOWN'} ${pc}% (guide)${fin(c.polyUp) ? ` · market ${Math.round((up ? c.polyUp : 1 - c.polyUp) * 100)}%` : ''}` }]);
+    } else coneMarks.setMarkers([]);
+    const fin0 = midS.at(-1);
+    if (fin0 && fin(fin0.value)) {
+      const o = { price: fin0.value, color: 'rgba(255,255,255,0.75)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: 'end guide' }; // line only, no axis box (the owner, 2026-12-12)
+      if (endLine) endLine.applyOptions(o); else endLine = sPrice.createPriceLine(o);
+    } else if (endLine) { sPrice.removePriceLine(endLine); endLine = null; }
     paintOpenCone(c, m, sec);
   }
   // table
@@ -1748,7 +1925,7 @@ $('s2-live')?.addEventListener('click', async () => {
 function caPaint(s) { // other coins Auto (coinauto.py, the Kalshi rule; the owner 2026-12-01): master ca_live + one switch per coin, all OFF by default
   const on = s?.ca_live === true, b = $('ca-live');
   if (!b) return;
-  b.textContent = `Other coins $${Number(s?.ca_stake ?? 2)}: ${on ? 'ON' : 'OFF'}`; b.classList.toggle('on', on);
+  b.textContent = `Other coins $${Number(s?.ca_stake ?? 2)}${s?.ca_paper === true ? ' PAPER' : ''}: ${on ? 'ON' : 'OFF'}`; b.classList.toggle('on', on);
   document.querySelectorAll('.ca-mk').forEach((x) => {
     const c = x.dataset.coin, m = s?.ca_markets?.[c] === true;
     x.hidden = !(s?.ca_markets && c in s.ca_markets);
@@ -1778,7 +1955,7 @@ $('mg-toend').addEventListener('click', async () => {
   toendPaint(trs.settings);
 });
 // Instant switch 75c (on unless turned off) and Instant bet 62c (off unless turned on): the owner, 2026-11-25 02:33Z
-const SRV_SW = { 'mg-fast75': ['mg_fast75', true, 'Instant switch 70¢'], 'mg-inst62': ['mg_inst62', false, 'Instant bet 62¢'], 'mg-chopsell': ['mg_chopsell', false, 'Sell on chop'], 'mg-pct': ['mg_pct', false, 'Size by balance'], 'mg-tune': ['mg_tune', true, 'Auto-tune Wait/Hold'], 'mg-inst62t': ['mg_inst62_trend', true, '62¢ only in a trend'], 'mg-overbuy': ['mg_overbuy', true, 'Buy extra when fast (predicted fill), sell back to goal'], 'mg-chopwin': ['mg_chopsell_win', true, 'Sell out after 3 crossings in the window'], 'mg-cap80': ['mg_cap80', true, 'Switch only up to 80¢'], 'mg-latehalf': ['mg_late_half', true, 'Favourite bet at half the start'], 'mg-spike': ['mg_spike', true, 'Spike switch (2.5¢/s, up to 75¢, not in chop)'], 'mg-befirst': ['mg_be_first', true, 'Switch to break even first, profit once safe'], 'mg-rebal': ['mg_rebal', true, 'Break-even bot (trim / top up)'], 'mg-inst62p': ['mg_inst62_prev', true, '62¢ only after calm windows'], 'mg-wodsize': ['mg_wod_size', true, 'First bet 1% of balance, 0.25% in a WOD window'], 'mg-plock': ['mg_plock', true, 'Profit lock: +$50→$20, +$100→$80, +$120→$100, then +$20 steps'], 'mg-fastadapt': ['mg_fast_adapt', true, 'Instant switch 65-75¢ from the last 5 windows'], 'mg-advtick': ['mg_adv_tick', true, 'Advisor reads every tick'], 'mg-spikesell': ['mg_spike_sell', true, 'Spike past the cap: sell what we hold'], 'mg-latechop': ['mg_late_chop', false, 'Skip the favourite bet after 28+ crossings in 5 windows'], 'mg-skipmid': ['mg_skip_mid', true, 'No first bet at 60-70¢'], 'mg-ystop': ['mg_ystop', true, 'Day stop = half of yesterday\'s profit'], 'mg-latewide': ['mg_late_wide', false, 'Favourite bet from 70¢ when it has led'], 'mg-lateany': ['mg_late_any', false, 'Favourite bet after 4:00 at any price (Auto\'s side)'], 's2-any': ['s2_any', false, 'S2 any time, any price (Auto\'s side)'], 'mg-paper': ['mg_paper', false, 'PAPER: Auto and S2 on paper, no real orders'] };
+const SRV_SW = { 'mg-fast75': ['mg_fast75', true, 'Instant switch 70¢'], 'mg-inst62': ['mg_inst62', false, 'Instant bet 62¢'], 'mg-chopsell': ['mg_chopsell', false, 'Sell on chop'], 'mg-pct': ['mg_pct', false, 'Size by balance'], 'mg-tune': ['mg_tune', true, 'Auto-tune Wait/Hold'], 'mg-inst62t': ['mg_inst62_trend', true, '62¢ only in a trend'], 'mg-overbuy': ['mg_overbuy', true, 'Buy extra when fast (predicted fill), sell back to goal'], 'mg-chopwin': ['mg_chopsell_win', true, 'Sell out after 3 crossings in the window'], 'mg-cap80': ['mg_cap80', true, 'Switch only up to 80¢'], 'mg-latehalf': ['mg_late_half', true, 'Favourite bet at half the start'], 'mg-spike': ['mg_spike', true, 'Spike switch (2.5¢/s, up to 75¢, not in chop)'], 'mg-befirst': ['mg_be_first', true, 'Switch to break even first, profit once safe'], 'mg-rebal': ['mg_rebal', true, 'Break-even bot (trim / top up)'], 'mg-inst62p': ['mg_inst62_prev', true, '62¢ only after calm windows'], 'mg-wodsize': ['mg_wod_size', true, 'First bet 1% of balance, 0.25% in a WOD window'], 'mg-plock': ['mg_plock', true, 'Profit lock: +$50→$20, +$100→$80, +$120→$100, then +$20 steps'], 'mg-fastadapt': ['mg_fast_adapt', true, 'Instant switch 65-75¢ from the last 5 windows'], 'mg-advtick': ['mg_adv_tick', true, 'Advisor reads every tick'], 'mg-spikesell': ['mg_spike_sell', true, 'Spike past the cap: sell what we hold'], 'mg-latechop': ['mg_late_chop', false, 'Skip the favourite bet after 28+ crossings in 5 windows'], 'mg-skipmid': ['mg_skip_mid', true, 'No first bet at 60-70¢'], 'mg-skip70s': ['mg_skip_70s', false, 'No first bet at 70-79¢'], 'mg-deccap': ['mg_deccap', true, 'First bet limit = decision price + slip'], 'mg-ystop': ['mg_ystop', true, 'Day stop = half of yesterday\'s profit'], 'mg-latewide': ['mg_late_wide', false, 'Favourite bet from 70¢ when it has led'], 'mg-lateany': ['mg_late_any', false, 'Favourite bet after 4:00 at any price (Auto\'s side)'], 's2-any': ['s2_any', false, 'S2 any time, any price (Auto\'s side)'], 'mg-paper': ['mg_paper', false, 'PAPER: Auto and S2 on paper, no real orders'], 'mg-handsoff': ['mg_handsoff', true, 'Bots stay out while I trade'], 's2-pct': ['s2_pct', false, 'S2 auto adjust: bet 5% of balance, day cap 10%'], 'mg-nocross': ['mg_nocross', false, 'Auto and S2 never bet opposite sides in a window'], 'mg-fresh': ['mg_fresh', true, 'No first bet when the price fell 8¢+ since the decision'], 'l99-from95': ['l99_from95', false, 'late99 from 95¢ (instead of 97¢), paper and real'], 'l99-real': ['l99_real', false, 'late99 REAL: the same late favourite at 97-99¢ with real money, small bets'], 'l99-paper': ['l99_paper', false, 'late99 on PAPER: late favourite at 97-99¢, no real orders'] };
 function swPaint(s) {
   for (const [id, [k, d, name]] of Object.entries(SRV_SW)) { const on = d ? s?.[k] !== false : s?.[k] === true, b = $(id); b.textContent = `${name}: ${on ? 'ON' : 'OFF'}`; b.classList.toggle('on', on); }
 }
@@ -1942,7 +2119,7 @@ function paintOpenMarker() {
   const t = `${hhmm(W.start * 1000)} start app ${usd(tgt, 2)} ✓${fin(d) ? ` · ours ${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(0)}` : ''}`;
   if (mk.text !== t) { mk.text = t; refreshMarkers(); }
 }
-const refreshMarkers = () => markers.setMarkers(allMarkers.filter((x) => perSec.price.length && x.time >= perSec.price[0].time));
+const refreshMarkers = () => setPriceMarkers();
 
 const saveLog = () => { try { localStorage.setItem(LOG_KEY, JSON.stringify(gapLog)); } catch {} };
 function paintLog() {
@@ -2267,7 +2444,7 @@ const saveSize = () => { try { localStorage.setItem(SIZE_KEY, JSON.stringify(siz
 function applySize() {
   const root = document.body.style;
   if (size.h) root.setProperty('--chart-h', `${Math.round(size.h)}px`); else root.removeProperty('--chart-h');
-  const bars = ($('zoombar').offsetHeight || 0) + ($('chart-grip').offsetHeight || 0) + ($('scrollbar').offsetHeight || 0);
+  const bars = ($('zoombar').offsetHeight || 0) + ($('indbar')?.offsetHeight || 0) + ($('chart-grip').offsetHeight || 0) + ($('scrollbar').offsetHeight || 0);
   root.setProperty('--bars-h', `${bars}px`);
   document.body.classList.toggle('chartmax', !!size.max);
   $('ch-max').classList.toggle('on', !!size.max);
@@ -2349,4 +2526,4 @@ setInterval(() => { if (CLOCK.src !== 'server') syncClock(); }, 20 * 1000); // k
 tickClock();
 setInterval(tickClock, 250);
 
-window.btcview = { priceRange: () => sPrice.priceScale().getVisibleRange(), PAT, patternNow, LIVE, IV, kal: () => W.kal, view, restored, saveHist, visible: () => ts.getVisibleRange(), CLOCK, W, winEnd, strikeSegs: () => sStrike.data(), markers: () => allMarkers.map((m) => m.text), cfg, current, perSec, gapLog: () => gapLog, cl, poly };
+window.btcview = { priceRange: () => sPrice.priceScale().getVisibleRange(), PAT, patternNow, LIVE, IV, kal: () => W.kal, view, restored, saveHist, visible: () => ts.getVisibleRange(), CLOCK, W, winEnd, strikeSegs: () => sStrike.data(), markers: () => allMarkers.map((m) => m.text), cfg, current, perSec, gapLog: () => gapLog, cl, poly, proj: () => ({ path: sProj.data().length, marks: speedCandleMarks.length, score: projScore.stats() }), panes: () => chart.panes().length, ind: () => ({ ...IND }), taTrades: () => TA.trades.length };

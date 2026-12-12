@@ -28,3 +28,37 @@ test('a flat tape paints no markers', () => {
   assert.deepEqual(speedEvents(pts, { minSpeed: 0.5 }), []);
   assert.equal(speedText([]), 'speed: waiting for prices');
 });
+
+import { speedProjection, projectionScore } from '../js/speed.js';
+
+test('projection: a slowing rise bends and marks where it may turn, then the strike crossing', () => {
+  // speed falling from +5 to +1 $/s over 5 s -> a = -1 $/s per s -> turns ~1 s ahead
+  const pts = [5, 4, 3, 2, 1].map((v, i) => ({ time: 1000 + i, v, state: 'up-slow' }));
+  const pr = speedProjection(pts, { price: 100, nowSec: 1004, horizon: 10, strike: 99 });
+  assert.ok(pr.turn, 'turn marked');
+  assert.equal(pr.turn.time, 1005);
+  assert.ok(Math.abs(pr.turn.value - 100.5) < 1e-9, 'peak = v^2 / 2|a|');
+  assert.ok(pr.path.every((p) => p.value >= 100 - 1e-9), 'comes back at most to the start, never past it');
+  assert.equal(pr.cross, null, 'the strike below the start is not reached');
+  const pr2 = speedProjection(pts, { price: 100, nowSec: 1004, horizon: 10, strike: 100.3 });
+  assert.ok(pr2.cross && pr2.cross.time <= 1005, 'the strike above is crossed before the top');
+});
+
+test('projection: speeding up is a straight line at today\'s speed; flat tape draws flat; window end caps it', () => {
+  const up = [1, 2, 3, 4, 5].map((v, i) => ({ time: 1000 + i, v, state: 'up' }));
+  const pr = speedProjection(up, { price: 100, nowSec: 1004, horizon: 10, endSec: 1010 });
+  assert.equal(pr.dir, 'up'); assert.equal(pr.turn, null);
+  assert.equal(pr.path.at(-1).time, 1010, 'stops at the window end');
+  assert.ok(Math.abs(pr.target - 130) < 1e-9, '5 $/s x 6 s');
+  const flat = speedProjection(up.map((p) => ({ ...p, v: 0.05 })), { price: 100, nowSec: 1004 });
+  assert.equal(flat.dir, 'flat'); assert.equal(flat.target, 100);
+  assert.equal(speedProjection(up.slice(0, 2), { price: 100, nowSec: 1004 }), null);
+});
+
+test('projection score: right when price moved the way the guide pointed, after the horizon only', () => {
+  const sc = projectionScore({ every: 0 });
+  sc.add({ dir: 'up', horizon: 10 }, 100, 0); sc.add({ dir: 'down', horizon: 10 }, 100, 1); sc.add({ dir: 'flat', horizon: 10 }, 100, 2);
+  sc.settle(5, 120); assert.equal(sc.stats().n, 0, 'not due yet');
+  sc.settle(11, 105);
+  assert.deepEqual(sc.stats(), { n: 2, right: 1, pct: 50 });
+});

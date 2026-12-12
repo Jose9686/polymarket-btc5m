@@ -12,7 +12,7 @@ import { samplesToBars } from '../js/candles.js';
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/whale_trades.json', import.meta.url)));
 const MLB = FX.markets['mlb-lad-atl-2026-08-27']; // outcome 0 = Dodgers, 1 = Braves
-const TOP = '0xc7e3575c5218e6ded72a9a0382aad38695e9ec8b', DJ = MLB.rows.find((r) => r.name === 'trader3').proxyWallet;
+const TOP = '0xc7e3575c5218e6ded72a9a0382aad38695e9ec8b', DJ = MLB.rows.find((r) => r.name === 'trader12').proxyWallet;
 const near = (a, e, tol = 0.01, msg = '') => assert.ok(Math.abs(a - e) <= tol, `${msg} ${a} != ${e}`);
 const book = (opts = {}) => { const b = new WhaleBook({ minUsd: 1000, now: () => 1787890000, ...opts }); b.add(MLB.rows.map(PolymarketAPI.tradeRow)); return b; };
 
@@ -36,7 +36,7 @@ test('side a trade favors, and its favor dollars', () => {
 
 test('whale wallets are by total traded, so split orders count', () => {
   const b = book(), s = b.summary();
-  // Python: gross wallet A 563856.52, wallet B 13599.78 (45 fills, none above $8.8K), wallet C 925.91.
+  // Python: gross 0x14c7.. 563856.52, 0x6d20.. 13599.78 (45 fills, none above $8.8K), 0xc3ac.. 925.91.
   assert.equal(s.whaleCount, 2);
   assert.deepEqual(s.wallets.map((w) => w.wallet), [TOP, DJ]);
   near(s.wallets[0].gross, 563856.5237, 0.01);
@@ -67,7 +67,7 @@ test('raising the minimum drops the smaller whale', () => {
 
 test('sell markers group a whale\'s fills inside one bar', () => {
   const m = book().markers({ tfSec: 300 });
-  // Python, 5-minute buckets: wallet B Dodgers 12816.73 (1787880000) and 783.04 (1787880300); wallet A Braves 369376.52.
+  // Python, 5-minute buckets: 0x6d20 Dodgers 12816.73 (1787880000) and 783.04 (1787880300); 0x14c7 Braves 369376.52.
   assert.equal(m.length, 3);
   assert.ok(m.every((x) => x.side === 'SELL'));
   near(m[0].usd, 12816.73, 0.01); assert.equal(m[0].wallet, DJ); assert.equal(m[0].oi, 0);

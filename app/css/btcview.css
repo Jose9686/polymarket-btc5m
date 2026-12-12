@@ -196,6 +196,9 @@ body.rec .bv-chart, body.rec .bv-table, body.rec .bv-sides, body.rec .bv-odds, b
 .rec-block .hit { color: var(--up); } .rec-block .miss { color: var(--down); }
 .kal-only { display: none; } body.iv15 .kal-only { display: inline; }
 .px-fc { flex-basis: 100%; font-size: 12px; margin-top: 4px; color: var(--ink2); line-height: 1.45; }
+.px-chop { flex-basis: 100%; font-size: 12px; margin-top: 4px; color: var(--ink2); line-height: 1.45; white-space: pre-line; }
+.px-chop[hidden] { display: none; }
+.px-chop.chop-1, .px-chop.chop-2 { color: #4dd0a7; } .px-chop.chop-4 { color: #f0b35a; } .px-chop.chop-5 { color: #ff7a85; }
 .px-pat { flex-basis: 100%; font-size: 13px; margin-top: 4px; color: var(--ink2); } .px-pat.up { color: #4dd0a7; } .px-pat.down { color: #ff7a85; }
 .al-ctl { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; color: var(--ink2); margin: 6px 0 8px; }
 .al-ctl input[type=number] { width: 48px; background: transparent; color: var(--ink); border: 1px solid var(--grid); border-radius: 4px; padding: 2px 4px; }
@@ -353,11 +356,19 @@ body.odds .chart-grip, body.rec .chart-grip { display: none !important; }
 .bv-sides .whale-meter.lean-down { color: var(--down, #ef5350); }
 /* the whale line opens the whale page (whales.html) */
 .bv-sides .whale-link { grid-column: 1 / -1; text-decoration: none; color: inherit; display: block; }
-.bv-sides .whale-link #whale-meter::after { content: '  · what is this? ›'; color: var(--accent, #3987e5); }
+.bv-sides .whale-link #whale-meter::after { content: '  · details ›'; color: var(--accent, #3987e5); }
 /* candle timeframe bar (2026-12-04): its label stays on phones, so "5m" candles can't be mistaken for the 5m view zoom */
 .bv-scroll #tfbar { margin-left: 0; flex-wrap: wrap; }
 @media (max-width: 480px) { .bv-scroll #tfbar .zl { display: inline; } .bv-scroll #tfbar { width: 100%; } }
-/* speed panel (2026-12-04): its legend sits on the bottom pane and stays in simple mode, so "not a forecast" is always shown */
-.bv-legend.spd { top: auto; bottom: 30px; }
-.bv-legend.low { bottom: calc(16% + 34px); }
+/* acceleration guide (2026-12-07): drawn on the candles, its legend sits under the price legend and stays in simple mode,
+   so "guide, not a signal" and its live hit rate are always shown */
+.bv-legend.spd { top: 20px; }
 body.simple .bv-legend.spd { display: flex !important; }
+
+/* indicator bar and overlays (2026-12-07): one row of chips under the zoom bar; legends stay visible in simple mode */
+.bv-scroll.ind { overflow-x: auto; white-space: nowrap; border-top: none; padding-top: 0; }
+.bv-scroll.ind .zb { padding: 5px 8px; font-size: 12px; min-width: 0; }
+.bv-legend.ind { top: 36px; }
+body.simple .bv-legend.ind { display: flex !important; }
+.vp-canvas { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; }
+body.noodds .bv-legend.low { display: none !important; }

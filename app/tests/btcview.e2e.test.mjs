@@ -59,7 +59,7 @@ const PREDS = Object.fromEntries(['5m', '15m'].map((iv) => {
   const cps = iv === '5m' ? [60, 120, 180, 240] : [180, 360, 540, 720];
   const b = (start, n) => ({ start, n, model: [60, 70, 80, 90], model_n: [n, n, n, n], poly: [55, 65, 75, 95], brier: [0.2, 0.18, 0.12, 0.08], kalshi_same: [n, n] });
   return [iv, { iv, checkpoints: cps, n: 10, all: b(START - 36000, 10), hour: [b(START - 3600, 4), b(START - 7200, 6)], six: [b(START - 21600, 10)], day: [b(START - 86400, 10)],
-    patterns: { bull_flag: { label: 'Bull flag', dir: 'Up', n: 12, hit: 58.3, model: 66.7, poly: 75, w: 0.3, gain: 0.001, active: false } },
+    patterns: { trader1: { label: 'Bull flag', dir: 'Up', n: 12, hit: 58.3, model: 66.7, poly: 75, w: 0.3, gain: 0.001, active: false } },
     windows: [{ start: START - 900, strike: 62900, close: 62950, winner: 'Up', kalshi: 'Up', pUp: [0.6, 0.4, 0.7, 0.9], poly: [0.55, 0.6, 0.7, 0.95] }] }];
 }));
 before(async () => {
@@ -127,7 +127,7 @@ async function play(p, from, to, onSec) {
   for (let s = from; s <= to; s++) {
     const ms = (START + s) * 1000, price = path(s);
     rtds.at(-1)?.send(JSON.stringify({ topic: 'crypto_prices_chainlink', type: 'update', timestamp: ms, payload: { symbol: 'btc/usd', timestamp: ms, value: price } }));
-    cb.at(-1)?.send(JSON.stringify({ type: 'ticker', product_id: 'BTC-USD', price: String(price * 1.0002), time: new Date(ms).toISOString() }));
+    cb.at(-1)?.send(JSON.stringify({ type: 'ticker', product_id: 'BTC-USD', price: String(price * 1.0002), time: new Date(ms).toISOString(), last_size: String((0.05 + ((s * 7919) % 13) * 0.1).toFixed(3)), side: path(s + 1) >= price ? 'buy' : 'sell' }));
     if (s >= 0 && s < 300) { const mid = UP_BY_MIN[Math.floor(s / 60)], [u, d] = tokens(START); clob.at(-1)?.send(JSON.stringify([bookMsg(u, mid, ms), bookMsg(d, 1 - mid, ms)])); }
     await p.clock.runFor(1000);
     if (onSec) await onSec(s);
@@ -468,6 +468,36 @@ test('Chainlink retired by Polymarket: price candles and the live line draw from
   await page.context().close();
 });
 
+// the owner, 2026-12-07: short-timeframe indicators behind chips, and "can i have the option to close the odds chart"
+test('indicator chips: defaults, panes come and go, the odds chart closes and comes back, all remembered', { skip: !chromium && 'playwright not installed' }, async () => {
+  page = await newPage({ viewport: { width: 1100, height: 900 } });
+  const errs = []; page.on('pageerror', (e) => errs.push(String(e)));
+  await page.goto(`http://127.0.0.1:${PORT}/btc.html`);
+  await page.clock.runFor(500);
+  await play(page, -4, 90);
+  const st = () => page.evaluate(() => ({ ind: window.btcview.ind(), panes: window.btcview.panes(), n: window.btcview.taTrades(), lg: document.getElementById('lg-ind').textContent, noodds: document.body.classList.contains('noodds') }));
+  let s = await st();
+  assert.deepEqual(Object.keys(s.ind).filter((k) => s.ind[k]).sort(), ['avwap', 'ema', 'odds', 'orng', 'rsi'], 'a few on by default');
+  assert.equal(s.panes, 3, 'price + odds + RSI');
+  assert.ok(s.n > 50, `Coinbase trades with size kept: ${s.n}`);
+  assert.match(s.lg, /9\/21 EMA.*VWAP from window start.*opening range.*guide/);
+  await page.click('#indbar .zb[data-ind="macd"]'); await page.click('#indbar .zb[data-ind="cvd"]'); await page.clock.runFor(1200);
+  assert.equal((await st()).panes, 5);
+  await page.click('#indbar .zb[data-ind="odds"]'); await page.clock.runFor(1200);
+  s = await st();
+  assert.equal(s.panes, 4, 'odds pane closed, RSI/MACD/CVD stay'); assert.equal(s.noodds, true);
+  await page.locator('#chart-wrap').screenshot({ path: join(SHOTS, 'btcview-ind-noodds.png') });
+  await page.reload(); await page.clock.runFor(500); await play(page, 91, 95);
+  s = await st(); assert.equal(s.ind.odds, false, 'remembered'); assert.equal(s.panes, 4);
+  await page.click('#indbar .zb[data-ind="odds"]'); await page.clock.runFor(1200);
+  s = await st(); assert.equal(s.panes, 5); assert.equal(s.noodds, false);
+  for (const k of ['macd', 'cvd', 'rsi']) await page.click(`#indbar .zb[data-ind="${k}"]`);
+  await page.clock.runFor(1200);
+  assert.equal((await st()).panes, 2, 'price + odds');
+  assert.deepEqual(errs, []);
+  await page.evaluate(() => localStorage.removeItem('polychart.btcview.ind.v1'));
+});
+
 // the owner, 2026-12-04: "5m 1m 30 sec 15 sec 1 sec and tick by tick ... I want the candles to be like that on my chart"
 test('candle timeframe bar: tick, 1s, 15s, 30s, 1m, 5m rebuild the same prices, and the pick survives a reload', { skip: !chromium && 'playwright not installed' }, async () => {
   page = await newPage({ ...devices['iPhone 13'] });
@@ -487,10 +517,14 @@ test('candle timeframe bar: tick, 1s, 15s, 30s, 1m, 5m rebuild the same prices, 
   assert.ok(seen[15].n <= 7 && seen[30].n <= 4, JSON.stringify({ s15: seen[15].n, s30: seen[30].n }));
   assert.ok(seen[300].n < seen[60].n && seen[300].first % 300 === 0 && seen[60].first % 60 === 0, 'minute charts also hold Coinbase minutes from before the page opened');
   assert.match(seen[0].lg, /tick by tick/); assert.match(seen[300].lg, /5m candles/);
-  // the speed panel follows the candles shown and always says it is not a forecast
-  const spd = await page.evaluate(() => ({ lg: document.getElementById('lg-speed').textContent, note: document.querySelector('.bv-legend.spd').textContent, shown: getComputedStyle(document.querySelector('.bv-legend.spd')).display }));
+  // acceleration is drawn ON the candles (the owner, 2026-12-07): no separate pane, a projected path ahead of the last candle, and the
+  // legend always says it is a guide and shows its live hit rate
+  const spd = await page.evaluate(() => ({ lg: document.getElementById('lg-speed').textContent, note: document.querySelector('.bv-legend.spd').textContent, shown: getComputedStyle(document.querySelector('.bv-legend.spd')).display, proj: window.btcview.proj(), panes: window.btcview.panes() }));
   assert.match(spd.lg, /^speed [+−]\$\d+\.\d\d\/s · (rising|falling|flat)/, spd.lg);
-  assert.match(spd.note, /not a forecast/); assert.notEqual(spd.shown, 'none', 'shown in simple mode too');
+  assert.match(spd.lg, /guide right .*coin flip = 50%/, spd.lg);
+  assert.match(spd.note, /guide, not a signal/); assert.notEqual(spd.shown, 'none', 'shown in simple mode too');
+  assert.equal(spd.panes, 3, 'price + odds + RSI 7 (on by default); the speed pane is gone');
+  assert.ok(spd.proj.path > 1, `projected path drawn on the price pane: ${JSON.stringify(spd.proj)}`);
   await page.click('#tfbar .zb[data-tf="15"]');
   await play(page, 71, 75);
   const st = await page.evaluate(() => window.btcview.perSec.price.at(-1));
@@ -505,7 +539,7 @@ test('candle timeframe bar: tick, 1s, 15s, 30s, 1m, 5m rebuild the same prices, 
 
 // the owner, 2026-11-19: chart patterns, "add it to your best guess like the percentage"
 test('chart patterns: marker on the chart, shown under the price, counted in Likely only once proven', { skip: !chromium && 'playwright not installed' }, async () => {
-  PATS_LIVE = { patterns: [{ t: START + 60, name: 'bull_flag', label: 'Bull flag', dir: 'Up', price: 62900 }], weights: {}, n: { bull_flag: 12 }, min_n: 100 };
+  PATS_LIVE = { patterns: [{ t: START + 60, name: 'trader1', label: 'Bull flag', dir: 'Up', price: 62900 }], weights: {}, n: { trader1: 12 }, min_n: 100 };
   page = await newPage({ ...devices['iPhone 13'] });
   await page.goto(`http://127.0.0.1:${PORT}/btc.html`);
   await page.clock.runFor(500);
@@ -515,7 +549,7 @@ test('chart patterns: marker on the chart, shown under the price, counted in Lik
   assert.equal(await text(page, 'px-pat'), 'Pattern: Bull flag ↑ at 02:31 · not counted yet: unproven (12 of 100 scored)');
   const base = await page.evaluate(() => window.btcview.current().m.pUp);
   // once the record earns it a weight, it moves the Likely %
-  PATS_LIVE = { ...PATS_LIVE, weights: { bull_flag: 0.8 }, n: { bull_flag: 140 } };
+  PATS_LIVE = { ...PATS_LIVE, weights: { trader1: 0.8 }, n: { trader1: 140 } };
   await page.clock.runFor(5500);
   await play(page, 71, 72);
   const st = await page.evaluate(() => ({ adj: window.btcview.patternNow().adj, m: window.btcview.current().m.pUp }));

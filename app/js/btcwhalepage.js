@@ -1,6 +1,8 @@
 // whales.html, top half: the real Bitcoin whales, big BTC trades on the exchanges, from the server's recorder
 // (btcwhales.py, GET /api/btcwhales). Information only: Auto does not use it.
 import { runningTotals, rateBuckets, flowRate, fmtK } from './whalewindow.js';
+import { verdictOf, verdictWord } from './whalemeter.js';
+import { SPANS } from './btcwhaleline.js';
 
 const $ = (id) => document.getElementById(id);
 const SEC = 300;
@@ -92,6 +94,16 @@ function render() {
   $('x-rbuy').textContent = ps(r.up); $('x-rsell').textContent = ps(r.down);
   const el = Math.max(1, Math.min(SEC, now - start));
   $('x-rbuy-all').textContent = `all trades this window ${ps(cur.buy / el)}`; $('x-rsell-all').textContent = `all trades this window ${ps(cur.sell / el)}`;
+  const ro = ST.rolling;
+  if (ro) {
+    $('x-roll').innerHTML = SPANS.map(([key, label]) => {
+      const x = ro[key] || {}, v = verdictOf(x.wbuy, x.wsell);
+      return `<tr><td>${label}</td><td class="${v === 'Up' ? 'up' : v === 'Down' ? 'down' : 'muted'}">${verdictWord(v)}</td><td class="r up">${fmtK(x.wbuy || 0)}</td><td class="r down">${fmtK(x.wsell || 0)}</td><td class="r">${fmtK(x.buy || 0)}</td><td class="r">${fmtK(x.sell || 0)}</td></tr>`;
+    }).join('');
+    const from = ST.history_from, hrs = from ? (now - from) / 3600 : 0;
+    $('x-roll-note').textContent = `Rolling: counted back from now, minute by minute, across window boundaries. Whales here = ${fmtK(ro.size)}+, the same 1.2× rule as the window verdict.`
+      + (from && hrs < 24 ? ` The recorder has ${hrs.toFixed(1)} hours of data, so "1 day" covers only that.` : '');
+  }
   bars($('x-rchart'), its, start);
   steps($('x-chart'), its, start);
   const rows = ST.prints.filter((p) => p.ts >= (now - 1800) * 1000).slice().reverse().slice(0, 200);

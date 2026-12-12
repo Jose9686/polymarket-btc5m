@@ -65,6 +65,10 @@ VENUES = {
                      "ping": (20, '{"jsonrpc":"2.0","id":2,"method":"public/test","params":{}}')},
 }
 OKX_CT_BTC = 0.01
+# Rolling views (the owner, 2026-12-12: "15 min", "30 and hour and day"): per-minute sums kept 25 h, one pair per whale size.
+ROLL_SIZES = (100_000, 250_000, 500_000, 1_000_000)
+ROLL_SPANS = (("15m", 900), ("30m", 1800), ("1h", 3600), ("1d", 86400))
+ROLL_KEEP_S = 25 * 3600
 
 
 def log(msg):
@@ -162,6 +166,65 @@ class Book:
         self.windows = {}  # start -> {"venues": {venue: flow}, "open": px, "close": px}
         self.flushed = set()
         self.unwritten = []  # closed prints not yet in the day file (closed in add() or tick())
+        self.minutes = {}  # minute start (s) -> {"buy", "sell", "w": [[buy, sell] per ROLL_SIZES]}
+
+    def _minute(self, ts_ms):
+        m = ts_ms // 60000 * 60
+        b = self.minutes.get(m)
+        if b is None:
+            b = self.minutes[m] = {"buy": 0.0, "sell": 0.0, "w": [[0.0, 0.0] for _ in ROLL_SIZES]}
+        return b
+
+    def _roll_whale(self, p):
+        b, i = self._minute(p["ts"]), 0 if p["side"] == "buy" else 1
+        for k, size in enumerate(ROLL_SIZES):
+            if p["usd"] >= size:
+                b["w"][k][i] += p["usd"]
+
+    def load_history(self, now=None):
+        """Refill the rolling sums from the day files after a restart: whale orders from btcwhales_<day>.jsonl, all-trade flow from
+        btcwhales_windows_<day>.jsonl (each settled window's flow is put on its first minute). Today and yesterday only."""
+        if not self.dir:
+            return 0
+        now = now or time.time()
+        cut = (now - ROLL_KEEP_S) * 1000
+        n = 0
+        for d in (now - 86400, now):
+            day = time.strftime("%Y-%m-%d", time.gmtime(d))
+            for name in ("btcwhales", "btcwhales_windows"):
+                try:
+                    f = open(os.path.join(self.dir, f"{name}_{day}.jsonl"))
+                except OSError:
+                    continue
+                with f, self.lock:
+                    for ln in f:
+                        try:
+                            r = json.loads(ln)
+                            if name == "btcwhales":
+                                if r["ts"] >= cut:
+                                    self._roll_whale(r); n += 1
+                            elif r["start"] * 1000 >= cut:
+                                b = self._minute(r["start"] * 1000)
+                                for fl in r["venues"].values():
+                                    b["buy"] += fl.get("buy", 0); b["sell"] += fl.get("sell", 0)
+                        except (ValueError, KeyError, TypeError):
+                            continue
+        return n
+
+    def rolling(self, now_ms, min_usd):
+        """{span: {wbuy, wsell, buy, sell}} over the last 15 min, 30 min, 1 h and 1 day (by minute; the current minute counts).
+        Whale sums use the biggest of ROLL_SIZES that is <= min_usd."""
+        k = max([i for i, s in enumerate(ROLL_SIZES) if s <= min_usd] or [0])
+        out = {}
+        with self.lock:
+            items = list(self.minutes.items())
+        for name, span in ROLL_SPANS:
+            lo = (now_ms // 60000 * 60) - span + 60
+            xs = [b for m, b in items if m >= lo]
+            out[name] = {"wbuy": round(sum(b["w"][k][0] for b in xs)), "wsell": round(sum(b["w"][k][1] for b in xs)),
+                         "buy": round(sum(b["buy"] for b in xs)), "sell": round(sum(b["sell"] for b in xs))}
+        out["size"] = ROLL_SIZES[k]
+        return out
 
     def add(self, venue, trades):
         done = []
@@ -173,6 +236,7 @@ class Book:
                     w = self.windows[start] = {"venues": {}, "open": None, "close": None}
                 fl = w["venues"].setdefault(venue, _empty_flow())
                 fl[side] += usd
+                self._minute(ts)[side] += usd
                 if venue == "coinbase":
                     w["open"] = w["open"] or px
                     w["close"] = px
@@ -198,6 +262,7 @@ class Book:
             fl["wn"] += 1
         self.prints.append(p)
         self.unwritten.append(p)
+        self._roll_whale(p)
         while len(self.prints) > MAX_PRINTS or (self.prints and self.prints[0]["ts"] < p["ts"] - KEEP_MS):
             self.prints.popleft()
         return p
@@ -215,6 +280,9 @@ class Book:
                 if s + SEC + 5 <= now_ms / 1000 and s not in self.flushed:
                     self.flushed.add(s)
                     wins.append(self._window_row(s))
+            cut = now_ms // 1000 - ROLL_KEEP_S
+            for m in [m for m in self.minutes if m < cut]:
+                del self.minutes[m]
             for s in sorted(self.windows)[:-KEEP_WINDOWS]:
                 del self.windows[s]
                 self.flushed.discard(s)
@@ -369,6 +437,10 @@ class VenueFeed:
 class Recorder:
     def __init__(self, cache_dir=None, venues=None):
         self.book = Book(cache_dir)
+        try:
+            log(f"rolling sums refilled from {self.book.load_history()} saved whale orders")
+        except Exception as e:  # never stop the recorder over old files
+            log(f"history not loaded: {type(e).__name__}: {e}")
         self.feeds = {n: VenueFeed(n, self.book) for n in (venues or VENUES)}
 
     def start(self):
@@ -406,7 +478,7 @@ class Recorder:
             st["kind"] = VENUES[n]["kind"]
             st["live"] = bool(st["connected"] and st["last_ms"] and now - st["last_ms"] < 120_000)
             venues[n] = st
-        return {"now_ms": now, "sec": SEC, "min_usd": min_usd, "record_min_usd": self.book.min_usd, "venues": venues,
+        return {"now_ms": now, "sec": SEC, "min_usd": min_usd, "rolling": self.book.rolling(now, min_usd), "history_from": min(self.book.minutes) if self.book.minutes else None, "record_min_usd": self.book.min_usd, "venues": venues,
                 "prints": self.book.recent(since_ms, min_usd)[-2000:], "windows": wins,
                 "note": "Information only. Auto does not use this for any decision (untested)."}
 

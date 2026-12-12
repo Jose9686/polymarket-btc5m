@@ -65,6 +65,20 @@ def stake_of(s):
     return float(v) if fin(v) and 1.0 <= v <= STAKE_MAX else 2.0
 
 
+def scaled(s, bal):
+    """Auto adjust (switch s2_pct; the owner 2026-12-07 06:35Z "can we do an auto adjust"): S2's stake and day cap as a share of
+    the balance, inside the same limits as the dollar boxes ($1 to $5 a bet, $1 to $50 a day). {} when off or no balance."""
+    if s.get("s2_pct") is not True or not fin(bal) or bal <= 0:
+        return {}
+    sp, cp = s.get("s2_stake_pct"), s.get("s2_cap_pct")
+    out = {}
+    if fin(sp) and sp > 0:
+        out["s2_stake"] = round(min(STAKE_MAX, max(1.0, bal * sp / 100)), 2)
+    if fin(cp) and cp > 0:
+        out["s2_cap"] = round(min(CAP_MAX, max(1.0, bal * cp / 100)), 2)
+    return out
+
+
 def cap_of(s):
     v = s.get("s2_cap")
     return float(v) if fin(v) and 1.0 <= v <= CAP_MAX else 10.0
@@ -169,6 +183,16 @@ class Runner:
         if not on:
             return self.say("S2 real is OFF" if not s.get("s2_live") else "trading is OFF" if not s.get("live") else "no key saved")
         start = int(now // mgauto.SEC * mgauto.SEC)
+        if s.get("s2_pct") is True and getattr(self, "scaled_for", None) != start and s.get("mg_paper") is not True:
+            self.scaled_for = start  # once a window, like Auto's Size by balance
+            try:
+                code, body = account.read("balance")
+                bal = float(((json.loads(body).get("balances") or [{}])[0]).get("currentBalance")) if code == 200 else None
+            except Exception:
+                bal = None
+            new = scaled(s, bal)
+            if new and any(s.get(k) != v for k, v in new.items()):
+                s = trade.save_settings(new)
         t = now - start
         slug = mgauto.slug_for(start)
         self.px.feed()  # every loop, so the REST fallback keeps its one-a-second ticks
@@ -196,7 +220,9 @@ class Runner:
             self.done.add(slug)
             return self.say(f"S2 day cap reached (${cap_of(s):.0f}): stopped until midnight Chicago")
         self.next_at = now + 2
-        q = trade.quote({"slug": slug, "side": side, "action": "BUY", "usd": stake, "market": True})
+        tq = time.time()  # fast: the socket's bid/ask as the second feed and no positions read (order-path speed, 2026-12-08)
+        q = trade.quote({"slug": slug, "side": side, "action": "BUY", "usd": stake, "market": True, "fast": True, "strategy": "s2"})
+        lat = {"quote": round((time.time() - tq) * 1000)}
         plan, tick, mq = q.get("plan") or {}, q.get("tick") or 0.01, q.get("min_qty") or 1.0
         if not q.get("live") or not (plan.get("qty") or 0) > 0:
             return self.say(f"{side}: no order, {plan.get('why_none') or 'nothing to buy at the price'}")
@@ -205,7 +231,7 @@ class Runner:
         if (plan.get("best") or 0) > S2["hi"] + EPS or qty <= 0:
             return self.say(f"{side}: best offer {(plan.get('best') or 0) * 100:.0f}c is over 98c")
         r = trade.place({"rule": "s2", "slug": slug, "side": side, "action": "BUY", "qty": qty, "limit": limit,
-                         "nonce": f"s2-{os.urandom(6).hex()}", "strategy": "s2", "auto": True, "server": True,
+                         "nonce": f"s2-{os.urandom(6).hex()}", "strategy": "s2", "auto": True, "server": True, "lat": lat,
                          "price": plan.get("best"), "ctx": {"lead_bps": None if lead is None else round(lead, 2), "t": round(inp["t"], 1)}})
         last = {"slug": slug, "side": side, "stake": stake, "lead_bps": None if lead is None else round(lead, 1), "filled": r.get("filled"), "avg": r.get("avg"),
                 "usd": r.get("usd"), "error": r.get("error"), "at": round(now, 1)}

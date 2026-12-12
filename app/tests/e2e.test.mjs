@@ -100,8 +100,8 @@ before(async () => {
     if (u.pathname === '/api/data/v2/holders') {
       // Synthetic answer in the v2 shape (no live holders data is recorded in the repo).
       return json({ data: p.get('condition') === WHALE.conditionId ? [
-        { token_id: WHALE.tokens[0], holders: [{ proxy_wallet: '0x' + '1'.repeat(40), amount: 12000, outcome_index: 0, name: 'dodgerfan' }] },
-        { token_id: WHALE.tokens[1], holders: [{ proxy_wallet: '0x' + '2'.repeat(40), amount: 30000, outcome_index: 1, name: 'bravesfan' }, { proxy_wallet: '0x' + '3'.repeat(40), amount: 6000, outcome_index: 1, pseudonym: 'Quiet-Owl' }] },
+        { token_id: WHALE.tokens[0], holders: [{ proxy_wallet: '0x' + '1'.repeat(40), amount: 12000, outcome_index: 0, name: 'trader7' }] },
+        { token_id: WHALE.tokens[1], holders: [{ proxy_wallet: '0x' + '2'.repeat(40), amount: 30000, outcome_index: 1, name: 'trader8' }, { proxy_wallet: '0x' + '3'.repeat(40), amount: 6000, outcome_index: 1, pseudonym: 'trader9' }] },
       ] : [] });
     }
     if (u.pathname === '/api/data/v2/trades') {
@@ -403,11 +403,11 @@ test('whales: which side they favor, their sells on the chart, and a live sell a
   const txt = await page.locator('#whales-panel').innerText();
   assert.match(txt, /2 whale wallets/);
   assert.match(txt, /Atlanta Braves 100% · \$272K/, 'the whales favor the Braves');
-  assert.match(txt, /trader1/);
+  assert.match(txt, /trader10/);
   // Python, per wallet per minute: 45 fills -> 85,445 sh for $12,816.73 and 6,023 sh for $783.04.
-  assert.match(txt, /trader3 sold 85,445 Los Angeles Dodgers at 15\.0¢ avg = \$13K/);
-  assert.match(txt, /trader3 sold 6,023 Los Angeles Dodgers at 13\.0¢ avg = \$783/);
-  assert.match(txt, /trader1 sold 369,746 Atlanta Braves at 99\.9¢ avg = \$369K/);
+  assert.match(txt, /trader12 sold 85,445 Los Angeles Dodgers at 15\.0¢ avg = \$13K/);
+  assert.match(txt, /trader12 sold 6,023 Los Angeles Dodgers at 13\.0¢ avg = \$783/);
+  assert.match(txt, /trader10 sold 369,746 Atlanta Braves at 99\.9¢ avg = \$369K/);
   assert.match(txt, /Top holders now[\s\S]*Atlanta Braves 75%/i, 'holders: 36,000 Braves shares vs 12,000 Dodgers');
   assert.match(await page.locator('#whales-btn').innerText(), /Atlanta Braves 100%/);
   const marks = await S(() => window.polychart.view.markerSets.whales.map((m) => m.text));
@@ -417,10 +417,10 @@ test('whales: which side they favor, their sells on the chart, and a live sell a
 
   // Live: a whale sells; the WebSocket trade (no wallet) triggers a poll that finds who it was.
   const now = Math.floor(Date.now() / 1000);
-  whaleExtra.push({ ...WHALE.rows.find((r) => r.name === 'trader3'), timestamp: now, size: 20000, price: 0.2, transactionHash: '0xlive' });
+  whaleExtra.push({ ...WHALE.rows.find((r) => r.name === 'trader12'), timestamp: now, size: 20000, price: 0.2, transactionHash: '0xlive' });
   wsRoutes.at(-1).ws.send(JSON.stringify({ event_type: 'last_trade_price', asset_id: WHALE.tokens[0], price: '0.20', size: '20000', side: 'SELL', timestamp: String(now * 1000) }));
   await page.waitForFunction(() => document.querySelector('#toasts').innerText.includes('Whale'), null, { timeout: 8000 });
-  assert.match(await page.locator('#toasts').innerText(), /Whale trader3 sold 20,000 Los Angeles Dodgers \(\$4\.0K\) at 20\.0¢/);
+  assert.match(await page.locator('#toasts').innerText(), /Whale trader12 sold 20,000 Los Angeles Dodgers \(\$4\.0K\) at 20\.0¢/);
   assert.equal(await S(() => window.polychart.view.markerSets.whales.length), 4);
 
   // The Whale Flow indicator: the Braves whale's buy is a big negative bar on the Dodgers chart.

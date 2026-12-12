@@ -79,8 +79,23 @@ def window_of(slug, start=None, iv=None):
     return int(st), int(st) + IV_SEC[iv], iv, None
 
 
+_day_spans = []  # [(start, end, "YYYY-MM-DD")] of Chicago days already seen, newest first (day_of speed, 2026-12-08)
+
+
 def day_of(ts):
-    return datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d")
+    """The Chicago day of a timestamp. Every order's checks call this ~20,000 times (once per journal bet in today()); the
+    zoneinfo conversion each time cost ~90 ms before the send (order-path profile 2026-12-08), so a day's span is worked out
+    once and later timestamps are compared against it. Same answer as datetime.fromtimestamp(ts, TZ), DST days included."""
+    for lo, hi, d in _day_spans:
+        if lo <= ts < hi:
+            return d
+    dt = datetime.fromtimestamp(ts, TZ)
+    d = dt.strftime("%Y-%m-%d")
+    lo = dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    hi = datetime.combine(dt.date() + timedelta(days=1), datetime.min.time(), TZ).timestamp()
+    if lo <= ts < hi:
+        _day_spans[:] = ([(lo, hi, d)] + _day_spans)[:64]
+    return d
 
 
 def next_midnight(ts):
@@ -98,33 +113,53 @@ def _append(rec):
             f.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
 
-_ev_cache = {"key": None, "val": []}
+_ev_cache = {"key": None, "val": [], "ino": None, "pos": 0}
+
+
+def _parse_lines(text, out):
+    for line in text.splitlines():
+        try:
+            e = json.loads(line)
+            if isinstance(e, dict):
+                out.append(e)
+        except ValueError:
+            continue
 
 
 def _events():
     """Every journal line, parsed. Cached on (file, size, mtime): Auto's loop asks for this 5-10 times a decision, and
     re-reading the whole file each time slowed every decision (the owner, 2026-11-28: "we are way to slow").
-    Appends change the size, so a new fill is seen on the very next call. A new list each call; the events are shared."""
+    The file is append-only, so when it grew only the new lines are parsed (2026-12-08 order-path profile: a full re-parse
+    of 3 MB took ~75 ms after every fill and positions note, often right before an order). A shorter file or a new inode
+    = full re-read. Only complete lines are taken; a half-written last line waits for its newline. A new list each call."""
     if not FILE or not os.path.exists(FILE):
         return []
     try:
         st = os.stat(FILE)
         key = (FILE, st.st_size, st.st_mtime_ns)
     except OSError:
-        key = None
-    if key is not None and _ev_cache["key"] == key:
-        return list(_ev_cache["val"])
-    out = []
-    with open(FILE) as f:
-        for line in f:
-            try:
-                e = json.loads(line)
-                if isinstance(e, dict):
-                    out.append(e)
-            except ValueError:
-                continue
+        st, key = None, None
+    c = _ev_cache
+    if key is not None and c["key"] == key:
+        return list(c["val"])
+    if st is not None and c["key"] is not None and c["key"][0] == FILE and c["ino"] == st.st_ino and st.st_size >= c["pos"]:
+        out, start = c["val"], c["pos"]
+    else:
+        out, start = [], 0
+    with open(FILE, "rb") as f:
+        f.seek(start)
+        data = f.read()
+    end = data.rfind(b"\n") + 1  # through the last complete line
+    if end:
+        out = list(out)
+        _parse_lines(data[:end].decode("utf-8", "replace"), out)
     if key is not None:
-        _ev_cache.update(key=key, val=out)
+        c.update(key=key, val=out, ino=st.st_ino, pos=start + end)
+    tail = data[end:].strip()
+    if tail:  # a last line with no newline yet is read as before, but not cached: it is parsed again once complete
+        out = list(out)
+        _parse_lines(tail.decode("utf-8", "replace"), out)
+        return out
     return list(out)
 
 
@@ -142,7 +177,7 @@ def clean_ctx(ctx):
 
 def add_fill(book, strategy, slug, side, action, qty, avg, usd, fee, model_p=None, price=None, start=None, iv=None, oid=None, at=None, ctx=None, auto=None):
     """One fill (real) or one paper bet. Returns the record."""
-    if book not in ("real", "paper") or strategy not in ("manual", "martingale", "follow", "advisor", "peak", "late", "s2", "coinauto") or side not in ("Up", "Down") or action not in ("BUY", "SELL"):
+    if book not in ("real", "paper") or strategy not in ("manual", "martingale", "follow", "advisor", "peak", "late", "s2", "coinauto", "late99", "ddown") or side not in ("Up", "Down") or action not in ("BUY", "SELL"):
         raise Refused("bad journal entry")
     w = window_of(slug, start, iv)
     if not w:
@@ -235,6 +270,14 @@ def bets(events=None, now=None):
         key = (st.st_size, st.st_mtime_ns, int(now // 30))
         if _fold_cache["key"] == key:
             return _fold_cache["val"]
+        if _fold_cache["key"] is not None and _fold_cache["key"][:2] == key[:2] and _fold_cache["val"] is not None:
+            # same journal, only the clock moved: the fold is the same except open/waiting (2026-12-08 order-path profile: the
+            # 30-s re-fold cost ~100-170 ms, often inside an order's checks)
+            for b in _fold_cache["val"]:
+                if b["status"] in ("open", "waiting"):
+                    b["status"] = "open" if now < b["end"] else "waiting"
+            _fold_cache["key"] = key
+            return _fold_cache["val"]
     by, results, seen = {}, {}, {}
     for e in evs:
         ev = e.get("ev")
@@ -245,7 +288,7 @@ def bets(events=None, now=None):
             # The bet's strategy is the first buy's; `strategies` lists every one that traded it.
             # S2 real (s2live.py) is its own bet even in a window martingale also traded (the owner, 2026-11-30: "Just make another
             # bet with it"): its own row, its own P&L, never folded into a martingale bet.
-            k = (e["book"], e["slug"], e["side"], "s2" if e.get("strategy") == "s2" else "btn")
+            k = (e["book"], e["slug"], e["side"], e["strategy"] if e.get("strategy") in ("s2", "late99", "ddown") else "btn")
             b = by.get(k) or by.setdefault(k, _new_bet(e["book"], e["strategy"], e["slug"], e["side"], e["start"], e["iv"]))
             if e["strategy"] not in b["strategies"]:
                 b["strategies"].append(e["strategy"])
@@ -392,13 +435,48 @@ def stats(rows):
             "by_iv": group(lambda b: b["iv"]), "by_side": group(lambda b: b["side"])}
 
 
-def window_real(slug, events=None, exclude=("s2", "coinauto"), only=None, book=None):
+RECENT_PAD = 7200  # recent_bets keeps events from 2 h before yesterday's Chicago midnight onward
+_recent_cache = {"key": None, "val": None}
+
+
+def recent_bets(now=None):
+    """bets() folded from the last ~2 days of the journal only: every bet that closed yesterday or today, or is still open
+    (a window lasts at most 15 minutes, so all of its fills and its result are inside the span). For the order path's checks
+    (today(), the day stop, the open-exposure ledger), which only read those bets: the whole-history fold took ~100 ms
+    after every journal line (order-path profile 2026-12-08), and every order paid it before the send.
+    Cached like bets(): same journal and same 30-s step = the same list (do not change its rows)."""
+    now = now or time.time()
+    if not FILE or not os.path.exists(FILE):
+        return bets(now=now)
+    st = os.stat(FILE)
+    cut = next_midnight(now) - 3 * 86400 - RECENT_PAD  # midnight before yesterday's, minus the pad; DST-safe enough by the pad
+    key = (FILE, st.st_size, st.st_mtime_ns, int(now // 30), cut)
+    if _recent_cache["key"] == key:
+        return _recent_cache["val"]
+    evs = [e for e in _events() if not isinstance(e.get("at"), (int, float)) or e["at"] >= cut]
+    out = bets(evs, now=now)
+    _recent_cache.update(key=key, val=out)
+    return out
+
+
+OWN_ONLY = False  # switch mg_own (trade.settings sets it): Auto's window maths leaves the owner's own page taps (strategy manual) out
+_BOTS_OUT = ("s2", "coinauto", "late99", "ddown")
+
+
+def window_real(slug, events=None, exclude=_BOTS_OUT, only=None, book=None):
     """This window's real fills as the server logged them the moment they filled: {legs, usd, fee, sold, n}. The exchange's
     positions can lag a fill by seconds; on 2026-11-24 23:18Z server Auto re-sized from the stale book and bought one step
     three times ($222.69 against a $180 max)."""
     legs, usd, fee, sold, n, last, tap_sold = {}, 0.0, 0.0, 0.0, 0, 0.0, 0.0
+    # mg_own (the owner, 2026-12-12: Auto sold 12.51 Down shares he had bought by hand, 0835z): with the default exclude, his page
+    # taps are not Auto's shares, bets or cost. His tap SELL is still noted (tap_sold_at), so Auto keeps out of the way after it.
+    hand_out = OWN_ONLY and only is None and exclude is _BOTS_OUT and (book or BOOK) == "real"
     for e in (events if events is not None else _events()):
         if e.get("ev") != "fill" or e.get("book") != (book or BOOK) or e.get("slug") != slug:
+            continue
+        if hand_out and e.get("strategy") == "manual":
+            if e.get("action") != "BUY" and e.get("auto") is False:
+                tap_sold = max(tap_sold, e.get("at") or 0)
             continue
         if (only is not None and e.get("strategy") != only) or (only is None and e.get("strategy") in exclude):
             continue  # S2 real's bets are separate: martingale's window maths, Max stake and recovery never count them
@@ -421,7 +499,7 @@ def window_at_risk(slug, events=None):
     return round(max(0.0, -min(res)), 2)
 
 
-def window_at_risk_after(slug, side, qty, cost, events=None, exclude=("s2", "coinauto"), book=None):
+def window_at_risk_after(slug, side, qty, cost, events=None, exclude=_BOTS_OUT, book=None):
     """the owner, 2026-11-25 04:56Z ("go ahead and fix it", 0450z missed its Up switch): what the window could lose AFTER buying
     qty of side for cost. A buy on the other side pays back on that side; only the side it does not cover loses the cost."""
     w = window_real(slug, events, exclude=exclude, book=book)
@@ -473,7 +551,7 @@ def today(limit, now=None, rows=None, reset_at=False, hard=None):
     lock and every budget read) counts from the last Reset budget tap today; day_pnl is the whole day. The whole-day
     floor (hard_limit) is checked on day_pnl, so no number of resets gets past it until midnight Chicago."""
     now = now or time.time()
-    rows = rows if rows is not None else bets(now=now)
+    rows = rows if rows is not None else recent_bets(now)  # only today's closed bets are read here
     d = day_of(now)
     if reset_at is False:
         reset_at = budget_reset_at(now)
@@ -511,7 +589,7 @@ def open_exposure(book, now=None, events=None, skip=None):
     now = now or time.time()
     evs = events if events is not None else _events()
     out = {}
-    for b in bets(evs if events is not None else None, now=now):
+    for b in (bets(evs, now=now) if events is not None else recent_bets(now)):  # windows that ended < 1 h ago only
         sl = b.get("slug")
         if b.get("book") != book or b.get("pnl") is not None or sl == skip or sl in out:
             continue
@@ -571,7 +649,9 @@ def check_buy(book, limit, now=None, order_usd=0.0, hard=None, slug=None, side=N
     hl = t["hard_limit"]
     if (hl and hl > 0) or (limit and limit > 0):
         evs = events if events is not None else _events()
-        others = sum(open_exposure(book, now, evs, skip=slug).values())
+        # events (None normally), not evs: with None open_exposure uses bets()' cached fold instead of folding the whole
+        # journal again before every order (~170 ms, order-path profile 2026-12-08)
+        others = sum(open_exposure(book, now, events, skip=slug).values())
         if slug and side in ("Up", "Down") and qty:
             this = window_at_risk_after(slug, side, qty, order_usd, evs, exclude=(), book=book)
         else:

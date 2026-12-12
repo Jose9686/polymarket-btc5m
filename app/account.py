@@ -17,6 +17,8 @@ import time
 import urllib.error
 import urllib.request
 
+import httppool
+
 API = os.environ.get("POLYUS_API", "https://api.polymarket.us")
 READS = {"positions": "/v1/portfolio/positions", "balance": "/v1/account/balances"}  # the only calls made
 KEYFILE = os.path.expanduser(os.environ.get("POLYUS_KEYFILE", "~/.polybot/polyus.json"))
@@ -160,18 +162,93 @@ def _load():
     return k["key_id"], seed_of(k["secret"])
 
 
-def read(what, now_ms=None):
-    """GET one of READS, signed. Returns (status, body bytes). Never includes the key in the result."""
+# ---------- SHADOW: a second, paper-only copy of the server (the owner 2026-12-11: "can we do like a paper test on it") ----------
+# POLYUS_SHADOW=1 in the environment of a serve.py started with its own --cache-dir and POLYUS_TRADEFILE. That copy runs
+# Auto with other settings on PAPER next to the live server and can never send an order: trade._post refuses, trade.place
+# takes only paper orders, trade.settings forces Paper on and every real switch off. Its "account" is a made-up bankroll:
+# POLYUS_SHADOW_BANK dollars plus what its paper book has won or lost, so Size by balance works on the paper money. It
+# needs no key at all (run it with POLYUS_KEYFILE pointing at a file that does not exist): account reads are answered
+# here, orders are refused, and live prices come from the real server on the same box (shadowrelay.py), not a socket.
+SHADOW = os.environ.get("POLYUS_SHADOW") == "1"
+try:
+    SHADOW_BANK = float(os.environ.get("POLYUS_SHADOW_BANK") or 500.0)
+except ValueError:
+    SHADOW_BANK = 500.0
+
+
+def shadow_balance():
+    """The shadow copy's cash: the starting bank + settled paper results - what open paper bets cost."""
+    import journal
+    bal = SHADOW_BANK
+    for b in journal.bets():
+        if b.get("book") != "paper":
+            continue
+        if b.get("pnl") is not None:
+            bal += b["pnl"]
+        else:
+            bal -= (b.get("buy_usd") or 0.0) - (b.get("sell_usd") or 0.0) + (b.get("fee") or 0.0)
+    return round(bal, 2)
+
+
+# One shared answer per read (the owner, 2026-12-12: "it takes so long to buy", "the selling takes forever"). Measured that
+# morning on the server: Polymarket answered 429 (too many requests) to 108 of the account reads in 15 minutes, because
+# the open pages, Auto, the journal and every quote each read positions on their own. A Buy or Sell quote then failed with
+# "could not read your positions (429)" and the tap had to be repeated. Now every caller shares one read: an answer under
+# SHARE_TTL seconds old is reused, only one read is in flight at a time, and after a refusal (429 or a network error) the
+# last good answer (under STALE_OK seconds, no order since) stands in for the page and the owner's taps (never for a bot)
+# while the next read waits BACKOFF seconds. Every order clears it
+# (forget_reads), so the next read after a fill is fresh. serve.py turns SHARED on; tests and tools read directly.
+import threading
+SHARED = False
+SHARE_TTL, STALE_OK, BACKOFF = 1.0, 15.0, 2.0
+_shared = {}  # what -> {"res": (200, body), "good_at": time of that answer, "reuse": False after an order, "fail_at": last refusal}
+_shared_locks = {w: threading.Lock() for w in READS}
+
+
+def forget_reads():
+    """After an order: the next read of positions or balance goes to the exchange (a refusal still falls back)."""
+    for v in _shared.values():
+        v["reuse"] = False
+
+
+def read(what, now_ms=None, stale=False):
+    """GET one of READS, signed. Returns (status, body bytes). Never includes the key in the result.
+    stale=True (the page's own displays and the owner's taps only, never a bot): after a refusal, the last good answer stands in,
+    if no order has gone out since it was read."""
+    if not SHARED or SHADOW or now_ms is not None or what not in READS:
+        return _read(what, now_ms)
+    with _shared_locks[what]:  # one read in flight; whoever waited gets the answer it brought back
+        st = _shared.setdefault(what, {"res": None, "good_at": 0.0, "reuse": False, "fail_at": 0.0})
+        now = time.time()
+        if st["res"] and st["reuse"] and now - st["good_at"] < SHARE_TTL:
+            return st["res"]
+        stale_ok = stale and st["res"] is not None and st["reuse"] and now - st["good_at"] < STALE_OK
+        if stale_ok and now - st["fail_at"] < BACKOFF:
+            return st["res"]  # refused a moment ago: don't knock again yet, the last good answer stands in
+        code, body = _read(what)
+        if code == 200:
+            st.update(res=(code, body), good_at=time.time(), reuse=True)
+            return code, body
+        st["fail_at"] = time.time()
+        return st["res"] if stale_ok else (code, body)
+
+
+def _read(what, now_ms=None):
     path = READS[what]
+    if SHADOW:  # no call to the real account: nothing is held, and the balance is the paper bankroll
+        if what == "balance":
+            try:
+                bal = shadow_balance()
+            except Exception as e:
+                return 502, json.dumps({"error": type(e).__name__}).encode()
+            return 200, json.dumps({"balances": [{"currency": "USD", "currentBalance": bal, "buyingPower": bal, "shadow": True}]}).encode()
+        return 200, json.dumps({"positions": {}}).encode()
     key_id, seed = _load()
     ts = str(now_ms if now_ms is not None else int(time.time() * 1000))
     sig = base64.b64encode(sign(seed, f"{ts}GET{path}".encode())).decode()
-    req = urllib.request.Request(API + path, headers={"X-PM-Access-Key": key_id, "X-PM-Timestamp": ts, "X-PM-Signature": sig,
-                                                      "Accept": "application/json", "User-Agent": "desk-polychart/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status, r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read()[:2000]
+    hdr = {"X-PM-Access-Key": key_id, "X-PM-Timestamp": ts, "X-PM-Signature": sig, "Accept": "application/json", "User-Agent": "desk-polychart/1.0"}
+    try:  # a kept-alive connection (httppool, 2026-12-08): the positions read sits right before every bot buy
+        code, body = httppool.get(API + path, headers=hdr, timeout=15)
+        return code, (body[:2000] if code >= 400 else body)
     except Exception as e:
         return 502, json.dumps({"error": type(e).__name__}).encode()

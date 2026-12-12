@@ -54,10 +54,13 @@ import advisor  # the bet-sizing advisor's paper shadow book (advisor.py)
 import xfollow  # follow-the-crossing PAPER test, no orders (xfollow.py)
 import wallets  # trader-rating bot, read only (wallets.py)
 import coinauto  # the Kalshi rule on the other coins, its own switches, all OFF by default (coinauto.py)
+import late99  # late99 on PAPER (late99.py): simulated fills only
+import ddown  # double down on PAPER (ddown.py): simulated fills only, never an order
 import s2live  # S2 real: the paper S2_flat15 rule at $2 a trade, its own switch and day cap (s2live.py)
 import mgauto  # martingale Auto on the server, so it trades with every phone locked (mgauto.py)
 import trade  # the Buy / Sell buttons: quote, then a confirmed order (trade.py)
 import pbstream  # PolyBolt reference price (Chainlink with the owner's key, else Pyth) for the window view's price line
+import chop  # the market's chop score 1-5 and other labels, logged per window (chop.py), info only
 import btcwhales  # the real BTC whales: big spot and perp trades on the exchanges, info only (btcwhales.py)
 import usstream  # Polymarket US live best bid / ask over the exchange's market socket (usstream.py)
 import hashlib
@@ -290,12 +293,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 mn, since = 250000.0, 0
             body = btcwhales.REC.status(min_usd=max(btcwhales.MIN_USD, mn), since_ms=since) if btcwhales.REC else {"off": True}
             return self.send(200, json.dumps(body).encode(), extra={"Cache-Control": "no-store"})
+        if u.path == "/api/chop":  # how choppy BTC is (1-5), trend, size of moves, crossings: info only, Auto does not read it
+            return self.send(200, json.dumps(chop.status()).encode(), extra={"Cache-Control": "no-store"})
         if u.path == "/api/wallets":  # trader-rating bot: ratings, out-of-sample verdict, top wallets' flow in the live window
             return self.send(200, json.dumps(wallets.status()).encode(), extra={"Cache-Control": "no-store"})
         if u.path == "/api/xfollow":  # follow-the-crossing paper test: crossings, US book lag, paper score by fill delay
             return self.send(200, json.dumps(xfollow.status()).encode(), extra={"Cache-Control": "no-store"})
         if u.path == "/api/coinauto":  # the other coins (Kalshi rule): switches, per-market reason, today's bets and room
             return self.send(200, json.dumps(coinauto.status()).encode(), extra={"Cache-Control": "no-store"})
+        if u.path == "/api/ddown":  # double down on paper: on/off, what holds it, its last paper bet
+            return self.send(200, json.dumps(ddown.status()).encode(), extra={"Cache-Control": "no-store"})
         if u.path == "/api/s2":  # S2 real: on/off, today's bets and P&L, room left under its day cap, its last order
             return self.send(200, json.dumps(s2live.status()).encode(), extra={"Cache-Control": "no-store"})
         if u.path == "/api/mgauto":  # the server's martingale Auto: on/off, what it is waiting for, its last order
@@ -321,7 +328,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         hit = self._me_cache.get(what)
         if hit and time.time() - hit[0] < 2:
             return self.send(hit[1], hit[2], extra={"Cache-Control": "no-store"})
-        code, body = account.read(what)
+        code, body = account.read(what, stale=True)  # shared with every other reader (account.SHARED)
         Handler._me_cache[what] = (time.time(), code, body)
         return self.send(code, body, extra={"Cache-Control": "no-store"})
 
@@ -476,6 +483,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128  # was the default 5: ~15 page requests a second overflowed it in bursts, and Caddy logged
+    # "connection reset by peer" from desk-ui every few seconds (2026-12-12), each one a failed poll or tap on the page
 
 
 GUARD_WIN, GUARD_MAX = 600, 2
@@ -527,6 +536,7 @@ def main(argv=None):
     ap.add_argument("--no-wallets", action="store_true", help="(kept for old unit files; the rating bot is off unless --wallets)")
     ap.add_argument("--wallets", action="store_true", help="run the trader-rating bot in this process (OFF: 2026-12-02 its 14-day load of "
                     "538 MB of wallet files took the trading server past its 512 MB cap 3 s after every start, 07:57-10:30Z)")
+    ap.add_argument("--no-chop", action="store_true", help="do not run the chop score / market labels recorder (chop.py, info only)")
     ap.add_argument("--no-btcwhales", action="store_true", help="do not record big BTC trades on the exchanges (btcwhales.py, info only)")
     ap.add_argument("--no-alerts", action="store_true", help="no phone alerts (they need the prediction recorder)")
     a = ap.parse_args(argv)
@@ -544,14 +554,21 @@ def main(argv=None):
     _al = getattr(Handler, "alerts", None)
     if _al:
         orderstate.notify = lambda t, b: _al.push(t, b, time.time(), tags="warning", prio="5")
-    if account.configured():  # the markets socket needs the key; without one the relay stays off
+    if account.SHADOW:  # paper-only shadow copy: prices come from the real server on this box, no second exchange socket
+        import shadowrelay
+        Handler.usrelay = shadowrelay.start()
+        trade.LIVE_TOP = Handler.usrelay.get
+    elif account.configured():  # the markets socket needs the key; without one the relay stays off
         try:
             Handler.usrelay = usstream.start()
             trade.LIVE_TOP = Handler.usrelay.get  # paper fills meet the socket's live price, not only the cached REST book
+            trade.WARM = True  # background tick/min-size lookups for the coming windows (order-path speed, 2026-12-08)
         except Exception as e:
             sys.stderr.write(f"usstream not started: {type(e).__name__}\n")
+    account.SHARED = True  # one shared positions/balance read for every caller (Polymarket 429s, 2026-12-12)
     try:
-        Handler.pbrelay = pbstream.start()  # idles until a PolyBolt login is saved; prices only, never an order
+        if not account.SHADOW:
+            Handler.pbrelay = pbstream.start()  # idles until a PolyBolt login is saved; prices only, never an order
     except Exception as e:
         sys.stderr.write(f"pbstream not started: {type(e).__name__}\n")
     if not a.no_btcwhales:  # the owner, 2026-12-04: "look for the actual whales on the actual btc"; market data only, never an order
@@ -564,10 +581,18 @@ def main(argv=None):
         mgauto.start_thread(Handler.usrelay, notify=(lambda t, b: al.push(t, b, time.time(), tags="warning", prio="5")) if al else None)
     if not a.no_s2:
         s2live.start_thread(Handler.usrelay, cb=getattr(mgauto.AUTO, "cb", None))
+    if not a.no_s2:
+        late99.start_thread(Handler.usrelay, cb=getattr(mgauto.AUTO, "cb", None))  # paper only: never sends an order
+        ddown.start_thread(Handler.usrelay, cb=getattr(mgauto.AUTO, "cb", None))  # paper only, OFF until dd_paper: never sends an order
     if not a.no_coinauto:
         coinauto.start_thread(Handler.usrelay)
     if not a.no_xfollow:
         xfollow.start_thread(os.path.expanduser(a.cache_dir), Handler.usrelay, cb=getattr(mgauto.AUTO, "cb", None))
+    if not a.no_chop:  # the owner, 2026-12-12: "1-5 how choppy it is ... keep note of that for analysis"; market data only
+        try:
+            chop.start(os.path.expanduser(a.cache_dir), cb=getattr(mgauto.AUTO, "cb", None))
+        except Exception as e:
+            sys.stderr.write(f"chop not started: {type(e).__name__}\n")
     if a.wallets and not a.no_wallets:
         wallets.start_thread(os.path.expanduser(a.cache_dir))
     srv = Server((a.host, a.port), Handler)

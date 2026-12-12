@@ -25,6 +25,7 @@ the price is 1-99c; the same tap is never sent twice. Settings live in ~/.polybo
 600), the live switch starts OFF. Every order, sent or refused, is one line in <cache>/orders.jsonl.
 """
 import base64
+import io
 import json
 import math
 import os
@@ -36,6 +37,7 @@ import urllib.parse
 import urllib.request
 
 import account
+import httppool
 import journal
 import markets
 
@@ -45,18 +47,21 @@ SLUG_RE = markets.SLUG_RE  # every coin in markets.py
 DEFAULTS = {"live": False, "one_tap": False, "advisor_auto": False, "mg_auto": False, "max_usd": 10.0, "min_edge": 1.0, "sell_floor": 10.0, "daily_loss": 0.0, "daily_hard_loss": 0.0, "slip": 3.0,
             # the martingale boxes, kept here so every phone and laptop shows the same ones (the owner, 2026-11-21: "the settings i put in get dismmised")
             "mg_start": None, "mg_sure": None, "mg_goal": None, "mg_steps": None, "mg_max": None,
-            "mg_late": True, "mg_toend": True, "mg_recover": True, "mg_extra": 0.0, "mg_cover_extra": 10.0, "mg_gap": 5.0, "mg_dwell": 7.0, "mg_recz": 1.0, "mg_chop": 3, "mg_fast75": True, "mg_inst62": False, "mg_chopsell": False, "mg_tune": True, "mg_inst62_trend": True, "mg_overbuy": True, "mg_chopsell_win": True, "mg_cap80": True, "mg_late_half": True, "mg_spike": True, "mg_be_first": True, "mg_rebal": True, "mg_inst62_prev": True, "mg_wod_size": True, "mg_plock": True, "mg_fast_adapt": True, "mg_adv_tick": True, "mg_spike_sell": True, "mg_late_chop": False, "mg_skip_mid": True, "mg_ystop": True, "mg_late_wide": False, "mg_late_any": False, "s2_any": False,
+            "mg_late": True, "mg_toend": True, "mg_recover": True, "mg_extra": 0.0, "mg_cover_extra": 10.0, "mg_gap": 5.0, "mg_dwell": 7.0, "mg_recz": 1.0, "mg_chop": 3, "mg_fast75": True, "mg_inst62": False, "mg_chopsell": False, "mg_tune": True, "mg_inst62_trend": True, "mg_overbuy": True, "mg_chopsell_win": True, "mg_cap80": True, "mg_late_half": True, "mg_spike": True, "mg_be_first": True, "mg_rebal": True, "mg_inst62_prev": True, "mg_wod_size": True, "mg_plock": True, "mg_fast_adapt": True, "mg_adv_tick": True, "mg_spike_sell": True, "mg_late_chop": False, "mg_skip_mid": True, "mg_skip_70s": False, "mg_deccap": True, "mg_ystop": True, "mg_late_wide": False, "mg_late_any": False, "s2_any": False, "mg_handsoff": True, "mg_own": False, "mg_nocross": False, "mg_fresh": True, "l99_paper": False, "l99_real": False, "l99_from95": False, "l99_real_stake": 2.0, "l99_real_cap": 10.0, "l99_stake": 60.0, "dd_paper": False, "dd_real": False, "dd_real_stake": 1.0, "dd_real_cap": 10.0, "dd_maxcross": 1, "dd_stake": 1.0, "dd_lead": 15.0, "dd_lo": 90.0, "dd_hi": 95.0,
             # PAPER (the owner, 2026-12-02 11:44Z "let's paper trade from now on"): server Auto and S2 run every rule, fills simulated at the live book, journal book "paper", no order sent
             "mg_paper": False, "paper_exec": "realistic",  # paper fill scenario (the owner 2026-12-02 12:46Z Priority 2): optimistic / realistic / stressed
             # the owner, 2026-11-25 09:47Z ("how can we make this based on how much total money we have"): size by balance
             "mg_pct": False, "mg_start_pct": None, "mg_goal_pct": None, "mg_max_pct": None, "mg_xbet_pct": None,
             # S2 real (s2live.py; the owner, 2026-11-26: "Cmon let's make money"): its own switch, stake and day cap
-            "s2_live": False, "s2_stake": 2.0, "s2_cap": 10.0,
+            "s2_live": False, "s2_stake": 2.0, "s2_cap": 10.0, "s2_pct": False, "s2_stake_pct": 5.0, "s2_cap_pct": 10.0,
             # the Kalshi rule on the other coins (coinauto.py; the owner, 2026-12-01): master switch, one switch per market (all OFF), stake, day cap
-            "ca_live": False, "ca_markets": {}, "ca_stake": 2.0, "ca_cap": 10.0}  # mg_fast75/mg_inst62: the owner, 2026-11-25 02:33Z ("sure and lets do intant bet on 62 odds button as well")  # mg_recover/mg_extra: the owner, 2026-11-25 01:05Z (recover without an advisor edge, +$10 on each recovery bet)  # mg_toend: Auto trades to the end of the window (the owner, 2026-11-24 22:30Z: "i need the auto to keep trading until the end")  # the favourite-from-1:00 rule's own switch (the owner, 2026-11-24: "I still need the bet the first minute button")  # None = not saved yet: the page keeps its own and sends it
+            "ca_live": False, "ca_markets": {}, "ca_stake": 2.0, "ca_cap": 10.0,
+            # other-coins PAPER (the owner 2026-12-08 decision card "Paper on ETH, XRP, gold"): its own switch, independent of mg_paper
+            "ca_paper": False}  # mg_fast75/mg_inst62: the owner, 2026-11-25 02:33Z ("sure and lets do intant bet on 62 odds button as well")  # mg_recover/mg_extra: the owner, 2026-11-25 01:05Z (recover without an advisor edge, +$10 on each recovery bet)  # mg_toend: Auto trades to the end of the window (the owner, 2026-11-24 22:30Z: "i need the auto to keep trading until the end")  # the favourite-from-1:00 rule's own switch (the owner, 2026-11-24: "I still need the bet the first minute button")  # None = not saved yet: the page keeps its own and sends it
 LIMITS = {"max_usd": (1.0, 1000.0), "min_edge": (0.0, 20.0), "sell_floor": (1.0, 50.0), "daily_loss": (0.0, 10000.0), "daily_hard_loss": (0.0, 10000.0), "slip": (0.0, 20.0),
           "mg_start": (1.0, 1000.0), "mg_sure": (1.0, 10.0), "mg_goal": (0.01, 100.0), "mg_steps": (1.0, 30.0), "mg_max": (1.0, 1000.0),
-          "s2_stake": (1.0, 5.0), "s2_cap": (1.0, 50.0), "ca_stake": (1.0, 20.0), "ca_cap": (1.0, 100.0)}  # daily_loss 0 = no limit
+          "s2_stake": (1.0, 5.0), "s2_cap": (1.0, 50.0), "s2_stake_pct": (0.1, 20.0), "l99_stake": (1.0, 1000.0), "l99_real_stake": (1.0, 10.0), "l99_real_cap": (1.0, 50.0), "s2_cap_pct": (0.5, 50.0), "ca_stake": (1.0, 20.0), "ca_cap": (1.0, 100.0),
+          "dd_stake": (1.0, 100.0), "dd_real_stake": (1.0, 10.0), "dd_real_cap": (1.0, 50.0), "dd_lead": (5.0, 50.0), "dd_lo": (50.0, 99.0), "dd_hi": (50.0, 99.0)}  # daily_loss 0 = no limit
 PCT_KEYS = ("mg_start_pct", "mg_goal_pct", "mg_max_pct", "mg_xbet_pct")
 FEE_COEF = 0.0695  # Polymarket US taker fee: 0.0695 x shares x p x (1 - p), the median charged on 286 real fills Nov 30-Dec 2 (was 0.06); the fill reports the real fee
 ORDER_LOG = None  # set by serve.py to <cache>/orders.jsonl
@@ -101,8 +106,12 @@ def settings():
     s["mg_auto"] = s.get("mg_auto") is True
     s["s2_live"] = s.get("s2_live") is True
     s["mg_paper"] = s.get("mg_paper") is True
+    if account.SHADOW:  # the paper-only copy: Paper always on, every real or other loop off, whatever its file says
+        s.update(SHADOW_FORCE)
     journal.BOOK = "paper" if s["mg_paper"] else "real"
+    journal.OWN_ONLY = s.get("mg_own") is True
     s["ca_live"] = s.get("ca_live") is True
+    s["ca_paper"] = s.get("ca_paper") is True
     cm = s.get("ca_markets") if isinstance(s.get("ca_markets"), dict) else {}
     s["ca_markets"] = {c: cm.get(c) is True for c in markets.OTHERS}  # every market listed, OFF unless saved True
     return s
@@ -123,7 +132,7 @@ def save_settings(new):
     for k in PCT_KEYS:  # percent of the balance, 0-100 (None clears it)
         if k in new and (new[k] is None or isinstance(new[k], (int, float)) and not isinstance(new[k], bool) and 0 <= new[k] <= 100):
             s[k] = None if new[k] is None else float(new[k])
-    for k in ("mg_fast75", "mg_inst62", "mg_chopsell", "mg_pct", "mg_tune", "mg_inst62_trend", "mg_overbuy", "mg_chopsell_win", "mg_cap80", "mg_late_half", "mg_spike", "mg_be_first", "mg_rebal", "mg_inst62_prev", "mg_wod_size", "mg_plock", "mg_fast_adapt", "mg_adv_tick", "mg_spike_sell", "mg_late_chop", "mg_skip_mid", "mg_ystop", "mg_late_wide", "mg_late_any", "s2_any", "mg_paper"):  # mg_tune: autotune.py (the owner, 2026-11-28)
+    for k in ("mg_fast75", "mg_inst62", "mg_chopsell", "mg_pct", "mg_tune", "mg_inst62_trend", "mg_overbuy", "mg_chopsell_win", "mg_cap80", "mg_late_half", "mg_spike", "mg_be_first", "mg_rebal", "mg_inst62_prev", "mg_wod_size", "mg_plock", "mg_fast_adapt", "mg_adv_tick", "mg_spike_sell", "mg_late_chop", "mg_skip_mid", "mg_skip_70s", "mg_deccap", "mg_ystop", "mg_late_wide", "mg_late_any", "s2_any", "mg_paper", "mg_handsoff", "mg_own", "s2_pct", "mg_nocross", "mg_fresh", "l99_paper", "l99_real", "l99_from95", "dd_paper", "dd_real"):  # mg_tune: autotune.py (the owner, 2026-11-28)
         if k in new:
             s[k] = new[k] is True
     if "paper_exec" in new and new["paper_exec"] in ("optimistic", "realistic", "stressed"):
@@ -136,6 +145,8 @@ def save_settings(new):
         s["mg_dwell"] = float(new["mg_dwell"])  # seconds the new side must stay >= 55c before a switch (the owner, 2026-11-25 03:23Z)
     if "mg_gap" in new and isinstance(new["mg_gap"], (int, float)) and not isinstance(new["mg_gap"], bool) and 0 <= new["mg_gap"] <= 60:
         s["mg_gap"] = float(new["mg_gap"])  # seconds between Auto bets in one window (the owner, 2026-11-25: "20 seconds is to much")
+    if "dd_maxcross" in new and isinstance(new["dd_maxcross"], (int, float)) and not isinstance(new["dd_maxcross"], bool) and 0 <= new["dd_maxcross"] <= 20:
+        s["dd_maxcross"] = int(new["dd_maxcross"])  # double down real: the most target crossings so far in the window (ddown.py)
     if "mg_chop" in new and isinstance(new["mg_chop"], (int, float)) and not isinstance(new["mg_chop"], bool) and 0 <= new["mg_chop"] <= 20:
         s["mg_chop"] = int(new["mg_chop"])  # pause Auto after this many target crossings in 60 s (0 = off; research/btc5m_gap)
     if "mg_recz" in new and isinstance(new["mg_recz"], (int, float)) and not isinstance(new["mg_recz"], bool) and 0 <= new["mg_recz"] <= 5:
@@ -144,10 +155,15 @@ def save_settings(new):
         s["mg_extra"] = float(new["mg_extra"])
     if "s2_live" in new:  # S2 real's switch and kill switch (s2live.py): off = no S2 order
         s["s2_live"] = new["s2_live"] is True
+    if "ca_paper" in new:  # other-coins paper: its orders fill on paper at the live book, never sent
+        s["ca_paper"] = new["ca_paper"] is True
     if "ca_live" in new:  # coinauto's master switch and kill switch: off = no coinauto order on any market
         s["ca_live"] = new["ca_live"] is True
     if isinstance(new.get("ca_markets"), dict):  # one switch per market; unknown markets are ignored
         s["ca_markets"] = {**s["ca_markets"], **{c: v is True for c, v in new["ca_markets"].items() if c in markets.OTHERS}}
+    for c in markets.OTHERS:  # flat form ca_m_<coin>: true/false, for the git settings files (they take plain values only)
+        if f"ca_m_{c}" in new:
+            s["ca_markets"] = {**s["ca_markets"], c: new[f"ca_m_{c}"] is True}
     if "mg_auto" in new:  # the martingale Auto's real-money switch and kill switch (the owner, 2026-11-20): off = no auto order
         s["mg_auto"] = new["mg_auto"] is True
     for k, (lo, hi) in LIMITS.items():
@@ -164,7 +180,8 @@ def save_settings(new):
     # 11-24..26 left no record of what mg_max was when stakes went over it)
     _log({"event": "settings", "changed": sorted(new),
           "values": {k: s.get(k) for k in sorted(new) if k in s}})
-    journal.BOOK = "paper" if s.get("mg_paper") is True else "real"
+    journal.BOOK = "paper" if (s.get("mg_paper") is True or account.SHADOW) else "real"
+    journal.OWN_ONLY = s.get("mg_own") is True
     return s
 
 
@@ -186,9 +203,12 @@ def _num(x):
 
 
 def _get(url):
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "desk-polychart/1.0"})
-    with urllib.request.urlopen(req, timeout=8) as r:
-        return json.loads(r.read())
+    """GET JSON on a kept-alive connection (httppool, 2026-12-08: ~15 ms less per read than a new connection each time).
+    An answer of 400 or more raises urllib.error.HTTPError as urlopen did (fetch_book's 404 fallback reads e.code)."""
+    code, body = httppool.get(url, headers={"Accept": "application/json", "User-Agent": "desk-polychart/1.0"}, timeout=8)
+    if code >= 400:
+        raise urllib.error.HTTPError(url, code, f"HTTP {code}", None, io.BytesIO(body))
+    return json.loads(body)
 
 
 UNKNOWN_DEPTH = 1e9  # a top-of-book level whose size the exchange did not say
@@ -337,25 +357,35 @@ def is_hand(req):
             and req.get("strategy") not in HAND_SKIP)
 
 
+SHADOW_FORCE = {"live": False, "mg_paper": True, "one_tap": False, "advisor_auto": False, "s2_live": False, "l99_real": False, "l99_paper": False, "dd_paper": False, "dd_real": False,
+                "ca_live": False, "ca_paper": False}  # what trade.settings() forces in the shadow copy (account.SHADOW)
+
+
 def is_paper(req, s):
-    """A server Auto or S2 order while the Paper switch is on: simulated, never sent (paper_place)."""
-    return s.get("mg_paper") is True and req.get("server") is True
+    """A server Auto or S2 order while the Paper switch is on: simulated, never sent (paper_place). The other coins
+    (strategy coinauto) follow their own switch ca_paper only, so Bitcoin can trade real while they trade on paper."""
+    if req.get("server") is not True:
+        return False
+    if req.get("strategy") == "coinauto":
+        return s.get("ca_paper") is True
+    return s.get("mg_paper") is True
 
 
 def paper_position(slug):
     """The paper book's net position in a window, the way the exchange nets it: Up shares minus Down shares."""
-    w = journal.window_real(slug, exclude=(), book="paper")
+    w = journal.window_real(slug, exclude=("late99", "ddown"), book="paper")  # late99 paper is its own bet: never Auto's or S2's to sell
     net = (w["legs"].get("Up") or 0) - (w["legs"].get("Down") or 0)
     if abs(net) < 1e-6:
         return None
     return {"side": "Up" if net > 0 else "Down", "qty": round(abs(net), 4), "cost": None}
 
 
-def position(slug):
-    """{'side': 'Up'|'Down', 'qty', 'cost'} or None. Reads the exchange, never trusts the page. Paper mode: the paper book."""
+def position(slug, stale=False):
+    """{'side': 'Up'|'Down', 'qty', 'cost'} or None. Reads the exchange, never trusts the page. Paper mode: the paper book.
+    stale=True only for the owner's own taps: after a refused read the last good one (no order since, < 15 s) stands in."""
     if journal.BOOK == "paper":
         return paper_position(slug)
-    code, body = account.read("positions")
+    code, body = account.read("positions", stale=stale)
     if code != 200:
         raise Refused(f"could not read your positions (Polymarket answered {code})")
     p = (json.loads(body).get("positions") or {}).get(slug)
@@ -384,6 +414,189 @@ def own_held(req, held, side):
     return held
 
 
+FRESH_DROP, FRESH_RULES = 0.08, ("edge", "instant", "late")
+
+
+def fell(slug, side, req, s):
+    """Price check at the send (switch mg_fresh, default ON; loss review 2026-12-07 19:31Z). Real 1900z: Auto decided Up at a
+    75c ask with the model at 80%, BTC fell $75 through the target inside the same second, and the order filled ~500 ms
+    later at 32c: the decision was for a market that no longer existed (Down won). Just before a first bet goes out, the
+    markets socket's live ask for the side is compared with the ask the decision saw (req price); FRESH_DROP or more lower
+    = the side is collapsing, no order. A higher ask is the limit's job. Switches and recovery buys are not checked."""
+    if s.get("mg_fresh") is False or req.get("rule") not in FRESH_RULES or LIVE_TOP is None:
+        return None
+    # dec_ask = the socket ask the decision itself read. "price" is the REST book's best offer from the quote, which can be
+    # seconds behind in a fast move (2026-12-08 0110z: book 41c, socket 59c, limit 62c, filled 58c), so it is only the fallback.
+    was = _num(req.get("dec_ask")) or _num(req.get("price"))
+    try:
+        lv = LIVE_TOP(slug)
+    except Exception:
+        lv = None
+    if not was or not isinstance(lv, dict):
+        return None
+    ub, ua = _num(lv.get("bid")), _num(lv.get("ask"))
+    ask = ua if side == "Up" else (1 - ub if ub else None)
+    if not ask or not 0 < ask < 1 or was - ask < FRESH_DROP - 1e-9:
+        return None
+    return f"{side} fell from {was * 100:.0f}c to {ask * 100:.0f}c since the decision: no bet into a falling price"
+
+
+def crossed(slug, side, strategy, s):
+    """One side per window (switch mg_nocross, default OFF; loss review 2026-12-07 09:31Z: real Auto and S2 took opposite
+    sides at 0835z, 0840z and 0900z, so the two bets partly cancelled and paid two fees). Before a bot BUY: a reason string
+    when the OTHER bot already holds the other side in this window, else None. Whoever bet first keeps the window."""
+    if s.get("mg_nocross") is not True:
+        return None
+    other = "Down" if side == "Up" else "Up"
+    if strategy == "s2":
+        legs, who = journal.window_real(slug)["legs"], "Auto"
+    else:
+        legs, who = journal.window_real(slug, only="s2")["legs"], "S2"
+    net = (legs.get(other) or 0) - (legs.get(side) or 0)
+    return f"{who} holds {net:.2f} {other} in this window: no {side} bet against it" if net >= 0.5 else None
+
+
+# ---------- reads started early, so the order does not wait for them (order-path speed, 2026-12-08) ----------
+# Profile on the server (job 20261209-0010-place-profile): hands_off()'s positions read sat between every bot buy's
+# checks and its send, ~65-100 ms each time. A bot's quote now starts that read in the background; place() uses it when it
+# started at most PREFETCH_FRESH s before the checks, and waits for it if it is still in flight. Older or failed = read again.
+PREFETCH_FRESH = 2.0
+_pre = {"at": 0.0, "res": None, "thread": None}
+_pre_lock = threading.Lock()
+
+
+def prefetch_positions():
+    """Start one positions read in the background (no-op if one is already running)."""
+    with _pre_lock:
+        t = _pre["thread"]
+        if t is not None and t.is_alive():
+            return
+        at = time.time()
+
+        def run():
+            try:
+                res = account.read("positions")
+            except Exception:
+                res = None
+            with _pre_lock:
+                if _pre["at"] == at:
+                    _pre["res"] = res
+        _pre.update(at=at, res=None, thread=threading.Thread(target=run, daemon=True, name="pos-prefetch"))
+        _pre["thread"].start()
+
+
+def positions_read(now=None):
+    """account.read("positions"), or the prefetched answer when it is fresh enough (waiting for it if still in flight)."""
+    now = time.time() if now is None else now
+    with _pre_lock:
+        at, t = _pre["at"], _pre["thread"]
+    if t is not None and 0 <= now - at <= PREFETCH_FRESH:
+        t.join(max(0.0, PREFETCH_FRESH - (time.time() - at)))
+        with _pre_lock:
+            res = _pre["res"] if _pre["at"] == at else None
+        if res and res[0] == 200:
+            return res
+    return account.read("positions")
+
+
+_meta_busy = set()
+WARM = False  # serve.py turns this on for the live server; tests and tools never start background reads
+
+
+def warm_meta(slugs):
+    """Look up the tick and minimum size of these windows in the background, so the first order of a window does not wait
+    for it (fetch_meta keeps a real answer for the window). Cheap to call every loop: known or in-flight slugs are skipped."""
+    if not WARM:
+        return
+    for slug in slugs:
+        if not slug or slug in _meta_cache or slug in _meta_busy:
+            continue
+        _meta_busy.add(slug)
+
+        def run(sl=slug):
+            try:
+                fetch_meta(sl)
+            except Exception:
+                pass
+            finally:
+                _meta_busy.discard(sl)
+        threading.Thread(target=run, daemon=True, name="meta-warm").start()
+
+
+HANDS_TOL, HANDS_LAG, HANDS_COOL = 0.5, 10.0, 600.0
+ADDON_FROM = 180.0  # s into the window: with mg_own, the bots may add to the owner's own side from here (the last 2 minutes of a 5 m window)
+
+
+def his_net(slug, now=None):
+    """the owner's own net shares in a window (+ = Up, - = Down): the exchange's net position minus every bot's logged net.
+    None when the positions cannot be read."""
+    bots = journal.window_real(slug, exclude=("manual",), book="real")
+    code, body = positions_read(now)
+    if code != 200:
+        return None
+    p = (json.loads(body).get("positions") or {}).get(slug) or {}
+    net = _num(p.get("netPositionDecimal")) or _num(p.get("netPosition")) or 0.0
+    return net - ((bots["legs"].get("Up") or 0) - (bots["legs"].get("Down") or 0))
+
+
+def add_on(slug, side, why, now):
+    """mg_own (the owner, 2026-12-12 09:04Z: "Yes but let's say like the end of the window auto can add on to it"): in a window
+    the owner is trading himself, a bot may buy only the side he holds, and only from ADDON_FROM s into the window. A buy of the
+    other side is always refused: the exchange nets Up against Down, so it would cancel his own shares. -> reason or None."""
+    hn = his_net(slug, now)
+    if hn is None:
+        raise Refused("could not read your positions")
+    if abs(hn) < HANDS_TOL:
+        return why + ": the bots stay out"
+    hs = "Up" if hn > 0 else "Down"
+    if side != hs:
+        return f"you hold {abs(hn):.2f} {hs} of your own: a {side} buy would cancel against it, the bots stay out"
+    w = journal.window_of(slug)
+    t = now - w[0] if w else 0.0
+    if t < ADDON_FROM:
+        return f"you hold {abs(hn):.2f} {hs} of your own: the bots add to it only from {ADDON_FROM / 60:.0f}:00 into the window"
+    return None
+_his = {"at": 0.0, "slugs": set()}
+
+
+def hands_off(slug, s, now=None, side=None):
+    """the owner, 2026-12-07 04:19Z: "dont trade when im trading tho" (switch mg_handsoff, default ON). Before every real bot BUY:
+    a reason string when the owner himself is in this window, else None. His trade = a page tap logged here (strategy manual), or
+    the exchange's net position differing from the bots' own logged net by HANDS_TOL shares or more (a bet from the app).
+    The exchange can lag our own fill by seconds, so a difference within HANDS_LAG s of a bot fill is not counted. Once seen,
+    the bots stay out of that window, and out of every window for HANDS_COOL s after the last time his trade was seen."""
+    if s.get("mg_handsoff") is False or journal.BOOK == "paper":
+        return None
+    now = time.time() if now is None else now
+    why = None
+    if slug in _his["slugs"]:
+        why = "you are trading this window"
+    elif journal.window_real(slug, only="manual", book="real")["n"] or journal.window_real(slug, only="manual", book="real")["sold"]:
+        why = "you tapped a bet in this window"
+    else:
+        bots = journal.window_real(slug, exclude=("manual",), book="real")
+        if now - (bots.get("last_at") or 0) >= HANDS_LAG:
+            code, body = positions_read(now)
+            if code != 200:
+                raise Refused(f"could not read your positions (Polymarket answered {code})")
+            p = (json.loads(body).get("positions") or {}).get(slug) or {}
+            net = _num(p.get("netPositionDecimal")) or _num(p.get("netPosition")) or 0.0
+            ours = (bots["legs"].get("Up") or 0) - (bots["legs"].get("Down") or 0)
+            if abs(net - ours) >= HANDS_TOL:
+                why = f"you hold {abs(net - ours):.2f} shares of your own in this window"
+    if why:
+        _his["slugs"].add(slug)
+        _his["at"] = now
+        if s.get("mg_own") is True and side:
+            return add_on(slug, side, why, now)
+        return why + ": the bots stay out"
+    if s.get("mg_own") is True:  # the owner, 2026-12-12 09:19Z: "you don't have to wait 10 min just do it on the next window"
+        return None
+    if now - _his["at"] < HANDS_COOL:
+        return f"you traded {(now - _his['at']) / 60:.0f} min ago: the bots wait {HANDS_COOL / 60:.0f} min after your last trade"
+    return None
+
+
 # ---------- quote: what a tap would do, nothing sent ----------
 def quote(req, book=None, meta=None, pos=None, top=None):
     slug, side, action = req.get("slug"), req.get("side"), req.get("action")
@@ -392,6 +605,16 @@ def quote(req, book=None, meta=None, pos=None, top=None):
     if side not in ("Up", "Down") or action not in ("BUY", "SELL"):
         raise Refused("side must be Up or Down, action BUY or SELL")
     s = settings()
+    if (action == "BUY" and book is None and not is_hand(req) and s["live"] and not s["mg_paper"]
+            and not (req.get("strategy") == "coinauto" and s.get("ca_paper") is True) and account.configured()):
+        prefetch_positions()  # place()'s hands-off check needs it; read now, beside the book, not after the checks
+    if (top is None and req.get("fast") is True and LIVE_TOP is not None and not isinstance(req.get("top"), (list, tuple))):
+        try:  # a fast (bot) quote takes the markets socket's live bid/ask as the second feed instead of one more REST read
+            lv = LIVE_TOP(slug)
+        except Exception:
+            lv = None
+        if isinstance(lv, dict) and (_num(lv.get("bid")) or _num(lv.get("ask"))):
+            req = {**req, "top": [lv.get("bid"), lv.get("ask")]}
     bids, asks = book or fetch_book(slug)
     tick, mq = meta or fetch_meta(slug)
     levels = side_levels(bids, asks, side, action)
@@ -404,7 +627,14 @@ def quote(req, book=None, meta=None, pos=None, top=None):
     other_px = other[0][0] if other else None  # the second feed's price for this side and action
     if pos is None and req.get("fast") is True and action == "BUY":
         pos = False  # a buy only uses the position for a "you hold the other side" note: Auto skips that round trip
-    held = pos if pos is not None else (position(slug) if account.configured() or s["mg_paper"] else None)
+    if pos is None and action == "BUY" and is_hand(req):
+        # the owner's buy tap uses the position only for the "you hold the other side" note: a failed read (429) must not
+        # stop the buy (2026-12-12: half his taps failed on "could not read your positions (429)")
+        try:
+            pos = position(slug, stale=True) if account.configured() or s["mg_paper"] else None
+        except Refused:
+            pos = False
+    held = pos if pos is not None else (position(slug, stale=is_hand(req)) if account.configured() or s["mg_paper"] else None)
     held = own_held(req, held, side) if held is not False else held
     out = {"slug": slug, "side": side, "action": action, "live": s["live"] or s["mg_paper"], "settings": s, "position": held, "tick": tick, "min_qty": mq}
     if action == "BUY":
@@ -495,6 +725,8 @@ def quote(req, book=None, meta=None, pos=None, top=None):
 
 # ---------- the order ----------
 def _post(path, body):
+    if account.SHADOW:  # the paper-only copy never sends anything to the exchange, whatever asked for it
+        return 403, {"error": "shadow copy: orders are never sent"}
     key_id, seed = account._load()
     ts = str(int(time.time() * 1000))
     sig = base64.b64encode(account.sign(seed, f"{ts}POST{path}".encode())).decode()
@@ -553,7 +785,7 @@ def _log(rec):
 
 
 YSTOP_FRAC, YSTOP_MIN = 0.5, 10.0
-YSTOP_SKIP = ("s2", "coinauto")  # S2 and the other coins keep their own stops (the owner 2026-12-02 08:29Z: "make s2 separate")
+YSTOP_SKIP = ("s2", "coinauto", "late99", "ddown")  # S2 and the other coins keep their own stops (the owner 2026-12-02 08:29Z: "make s2 separate")
 
 
 def _day_pnl(rows, day, after=None):
@@ -570,7 +802,7 @@ def ystop(s, now=None):
         return None, None
     now = now or time.time()
     try:
-        rows = journal.bets(now=now)
+        rows = journal.recent_bets(now)  # yesterday's and today's bets are all this reads (order-path speed, 2026-12-08)
         # Reset budget counts this stop again from zero too (the owner 2026-12-02 08:58Z "Deploy and reset the stop"); the hard floor still holds
         yp, tp = _day_pnl(rows, journal.day_of(now - 86400)), _day_pnl(rows, journal.day_of(now), journal.budget_reset_at(now))
     except Exception:
@@ -597,7 +829,8 @@ def check(req, s, held, tick, now=None):
     if nonce in _seen:
         raise Refused("that tap was already sent")
     hand = is_hand(req)
-    if not hand and now - _last_order[0] < 1.0:
+    side_paper = req.get("strategy") == "coinauto" and is_paper(req, s)  # other-coins paper: off the real orders' pace
+    if not hand and not side_paper and now - _last_order[0] < 1.0:
         raise Refused("one order a second; wait a moment")
     try:
         qty, limit = float(req.get("qty")), float(req.get("limit"))
@@ -622,7 +855,7 @@ def check(req, s, held, tick, now=None):
                           f"({b.get('why') or b['state']}). It is being checked against the exchange. Sell still works.")
     if action == "BUY":  # the daily loss limit (journal.py): real losses today lock real buys; sells never lock
         try:
-            journal.check_buy(journal.BOOK if is_paper(req, s) else "real", s.get("daily_loss") or 0.0, now, hard=s.get("daily_hard_loss"), order_usd=qty * limit + FEE_COEF * qty * limit * (1 - limit),
+            journal.check_buy(("paper" if req.get("strategy") == "coinauto" else journal.BOOK) if is_paper(req, s) else "real", s.get("daily_loss") or 0.0, now, hard=s.get("daily_hard_loss"), order_usd=qty * limit + FEE_COEF * qty * limit * (1 - limit),
                              slug=slug, side=side, qty=qty)
         except journal.Refused as e:
             raise Refused(str(e))
@@ -641,6 +874,12 @@ def check(req, s, held, tick, now=None):
     if action == "BUY" and req.get("strategy") == "s2":
         import s2live
         s2live.check_order(req, s, qty, limit, slug, now)
+    elif action == "BUY" and req.get("strategy") == "late99":  # late99 real: its own switch, stake and day cap (late99.py)
+        import late99
+        late99.check_order(req, s, qty, limit, slug, now)
+    elif action == "BUY" and req.get("strategy") == "ddown":  # double down real: its own switch, stake, calm rule and day cap (ddown.py)
+        import ddown
+        ddown.check_order(req, s, qty, limit, slug, now)
     elif action == "BUY" and req.get("strategy") == "coinauto":  # the Kalshi rule on the other coins (coinauto.py): its own switches and cap
         import coinauto
         coinauto.check_order(req, s, qty, limit, slug, now)
@@ -656,7 +895,7 @@ def check(req, s, held, tick, now=None):
         ago = now - (w.get("last_at") or 0)
         if w["n"] and ago < 5 and have >= goal - 0.005:
             raise Refused(f"this window already nets +${have:.2f} if {side} wins (last buy {ago:.0f} s ago): tap again in a few seconds if you mean it")
-    if action == "BUY" and req.get("strategy") not in ("s2", "coinauto"):  # S2 real and coinauto have their own stake and day cap; S2 real has its own stake and day cap; martingale's Max stake is for martingale's window
+    if action == "BUY" and req.get("strategy") not in ("s2", "coinauto", "late99", "ddown"):  # S2 real and coinauto have their own stake and day cap; S2 real has its own stake and day cap; martingale's Max stake is for martingale's window
         check_window_max(s, slug, side, qty, limit)
     return slug, side, action, qty, limit
 
@@ -833,11 +1072,15 @@ def paper_place(req, s):
     try:
         tick, _ = fetch_meta(slug)
         slug, side, action, qty, limit = check(req, s, held, tick)
+        why = (crossed(slug, side, req.get("strategy"), s) or fell(slug, side, req, s)) if action == "BUY" else None
+        if why:
+            raise Refused(why)
     except Refused as e:
         _log({"event": "refused", "paper": True, "slug": slug, "side": req.get("side"), "action": req.get("action"), "qty": req.get("qty"), "limit": req.get("limit"), "why": str(e)})
         raise
     _seen[req["nonce"]] = time.time()
-    _last_order[0] = time.time()
+    if req.get("strategy") != "coinauto":  # other-coins paper never delays a real order's one-a-second pace
+        _last_order[0] = time.time()
     scen = s.get("paper_exec") if s.get("paper_exec") in SCENARIOS else "realistic"
     alt, live = {}, None
     try:
@@ -865,9 +1108,9 @@ def paper_place(req, s):
         out["lat"] = {k: v for k, v in req["lat"].items() if isinstance(k, str) and isinstance(v, (int, float))}
     out["scenarios"] = {k: [v[0], v[1]] for k, v in alt.items()}
     _log({"event": "order", "paper": True, "slug": slug, "side": side, "action": action, "qty": qty, "limit": limit, "strategy": req.get("strategy") or "manual",
-          "auto": True, "rule": str(req.get("rule"))[:20] if req.get("rule") else None, **out})
+          "auto": True, "rule": str(req.get("rule"))[:20] if req.get("rule") else None, "dec_ask": _num(req.get("dec_ask")), **out})
     if filled:
-        strat = req.get("strategy") if req.get("strategy") in ("martingale", "late", "s2") else "martingale"
+        strat = req.get("strategy") if req.get("strategy") in ("martingale", "late", "s2", "coinauto") else "martingale"
         journal.add_fill("paper", strat, slug, side, action, filled, avg, out["usd"], out["fee"], model_p=req.get("model_p"),
                          price=req.get("price"), oid=out["order_id"], ctx=req.get("ctx"), auto=True)
     return out
@@ -875,6 +1118,11 @@ def paper_place(req, s):
 
 def place(req):
     t_in = time.time()
+    if req.get("strategy") == "coinauto" and is_paper(req, settings()):
+        # other-coins paper never waits on, or holds up, the order lock: real Bitcoin orders are never slowed by a paper fill
+        if not isinstance(req.get("slug"), str) or not SLUG_RE.match(req["slug"]):
+            raise Refused("only crypto Up/Down windows can be traded here")
+        return paper_place(req, settings())
     with _lock:
         t_lock = time.time()
         s = settings()
@@ -883,15 +1131,22 @@ def place(req):
             raise Refused("only crypto Up/Down windows can be traded here")
         if is_paper(req, s):
             return paper_place(req, s)
+        if account.SHADOW:
+            raise Refused("shadow copy: paper orders from its own Auto only")
         if not account.configured():
             raise Refused("no key saved")
         tick, _ = fetch_meta(slug)
-        held = own_held(req, position(slug), req.get("side")) if req.get("action") == "SELL" else None
+        held = own_held(req, position(slug, stale=is_hand(req)), req.get("side")) if req.get("action") == "SELL" else None
         try:
             slug, side, action, qty, limit = check(req, s, held, tick)
         except Refused as e:
             _log({"event": "refused", "slug": slug, "side": req.get("side"), "action": req.get("action"), "qty": req.get("qty"), "limit": req.get("limit"), "why": str(e)})
             raise
+        if req.get("server") is True and action == "BUY":  # after every other gate: only an order that would really go asks the exchange
+            why = crossed(slug, side, req.get("strategy"), s) or hands_off(slug, s, side=side) or fell(slug, side, req, s)
+            if why:
+                _log({"event": "refused", "slug": slug, "side": side, "action": "BUY", "qty": qty, "limit": limit, "why": why})
+                raise Refused(why)
         _seen[req["nonce"]] = time.time()
         for k in [k for k, t in _seen.items() if time.time() - t > 3600]:
             _seen.pop(k, None)
@@ -905,6 +1160,7 @@ def place(req):
             code, resp = _post("/v1/orders", body)
         except Exception as e:  # _post catches its own errors; anything else is still "no answer", never "not filled"
             code, resp = -1, {"error": type(e).__name__, "unknown": True}
+        account.forget_reads()  # whatever came of it, the next positions/balance read is a fresh one
         t_back = time.time()
         out = {"http": code, "order_id": (resp or {}).get("id"), **fills(resp, side)}
         ost = orderstate.finish(req["nonce"], code, out)
@@ -923,9 +1179,9 @@ def place(req):
             out["error"] = ("no final answer from Polymarket: the order MAY have gone through. Buying is suspended while it is "
                             "checked against your positions (usually under 15 s).")
         _log({"event": "order", "slug": slug, "side": side, "action": action, "qty": qty, "limit": limit, "strategy": req.get("strategy") or "manual", "auto": req.get("auto") is True,
-              "rule": str(req.get("rule"))[:20] if req.get("rule") else None, **out})
+              "rule": str(req.get("rule"))[:20] if req.get("rule") else None, "dec_ask": _num(req.get("dec_ask")), **out})
         if out.get("filled") and out.get("avg"):  # the journal: what was paid beside what the model said at the tap
-            strat = req.get("strategy") if req.get("strategy") in ("manual", "martingale", "follow", "advisor", "peak", "late", "s2") else "manual"
+            strat = req.get("strategy") if req.get("strategy") in ("manual", "martingale", "follow", "advisor", "peak", "late", "s2", "late99", "coinauto", "ddown") else "manual"
             try:
                 journal.add_fill("real", strat, slug, side, action, out["filled"], out["avg"], out["usd"], out.get("fee"),
                                  model_p=req.get("model_p"), price=req.get("price"), oid=out.get("order_id"), ctx=req.get("ctx"),

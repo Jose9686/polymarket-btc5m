@@ -191,6 +191,7 @@ REBAL_BE_PX = 0.80  # a break-even top-up (not yet safe) pays at most 80c, like 
 INST_PREV_K, INST_LAST5 = 3, 10
 ONE_SWITCH_Z = 1.5  # paper only: a second switch in a window only with BTC 1.5 sd past the target toward the new side
 LATE_WIDE_LO, LATE_WIDE_ASK, LATE_WIDE_HOLD, LATE_WIDE_SHARE = 0.70, 0.55, 30.0, 0.8  # mg_late_wide (OFF): replay Dec 1-2, 110 windows: 70-98c with this check -2.7c a bet vs 95-98c -4.8c, both negative
+HI_SKIP = (0.70, 0.80)  # mg_skip_70s (OFF until switched on): the owner 2026-12-08 22:28Z "go ahead and turn that on" (Dec 7 review: 50 first bets at 70-79c won 66%, -$6.49; they need about 75%. One day of data, still watched)
 MID_SKIP = (0.60, 0.70)  # mg_skip_mid: the advisor's first bet is skipped at 60-70c
 LATE_CHOP_K = 28  # the late-favourite chop skip (mg_late_chop, OFF): replay 559 bets Nov 25-Dec 2, every level lost money (28+: -$2.15)
 SPIKE_SELL_MOVE, SPIKE_SELL_LOOK, SPIKE_SELL_MIN_BID = 0.20, 3.0, 0.02  # the spike sell (mg_spike_sell): other side +20c in 3 s past the cap
@@ -622,6 +623,16 @@ def _get(url, timeout=5):
         return json.loads(r.read())
 
 
+def dec_cap(s, ask, limit, tick=0.01):
+    """The first bet's limit never sits above the ask the decision saw plus the slip (switch mg_deccap, default ON; loss
+    review 2026-12-09: the limit came from the fresh quote, so when the price ROSE after the decision Auto still bought, at a
+    price nobody computed an edge for. Real 2345z Dec 8: decided Down at 48c, limit 80c, filled at 80c; 12 of 59 Auto orders
+    that day had a limit 6c+ above the decision). The mirror of trade.fell, which refuses when the price fell 8c+."""
+    if s.get("mg_deccap") is False or not fin(ask) or not fin(limit):
+        return limit
+    return min(limit, trade.floor_to(min(0.99, ask + (s.get("slip") if fin(s.get("slip")) else 3.0) / 100) + 1e-9, tick))
+
+
 def own_net(mine, side):
     """Auto's own shares of side in a window, netted the way the exchange nets them: its side legs minus its other-side
     legs, from its own logged fills (journal.window_real, which leaves S2 out). Auto's sells never go past this."""
@@ -889,7 +900,7 @@ class Auto:
         with self.lock:
             self.status["on"] = on
             self.status["paper"] = paper
-        if s.get("live") and account.configured():
+        if account.SHADOW or (s.get("live") and account.configured()):  # the shadow copy watches its paper bankroll
             self.watch_balance(now)
         if not on:
             why = "the Auto switch is off" if not s.get("mg_auto") else "trading is OFF" if not s.get("live") else "no key saved"
@@ -907,6 +918,8 @@ class Auto:
         s = self.rescale(s, now)
         self.feed()  # prices are fetched only while Auto is on: an idle server (and the test suite) calls nobody
         start = int(now // SEC * SEC)
+        if not paper:  # the live server only (trade.WARM, set by serve.py)
+            trade.warm_meta((slug_for(start), slug_for(start + SEC)))  # first order of a window: tick/min size already known
         toend = s.get("mg_toend") is not False  # the owner, 2026-11-24 22:30Z: "i need the auto to keep trading until the end"
         end_adv, end_late = (END_SEC, END_SEC) if toend else (CFG["lastEntrySec"], LATE["t1"])
         if now - start > max(end_adv, end_late):
@@ -1017,6 +1030,8 @@ class Auto:
         if s.get("mg_skip_mid") is not False and MID_SKIP[0] - 1e-9 <= ask < MID_SKIP[1] - 1e-9:
             # the owner 2026-12-02 08:13Z "Go ahead" (review: first bets at 60-70c lost $10.60 Nov 30-Dec 2, the fee is highest there)
             return self.say(f"waiting: no first bet at {ask * 100:.0f}c (skip {MID_SKIP[0] * 100:.0f}-{MID_SKIP[1] * 100:.0f}c)", p=d.get("p"))
+        if s.get("mg_skip_70s") is True and HI_SKIP[0] - 1e-9 <= ask < HI_SKIP[1] - 1e-9:
+            return self.say(f"waiting: no first bet at {ask * 100:.0f}c (skip {HI_SKIP[0] * 100:.0f}-{HI_SKIP[1] * 100 - 1:.0f}c)", p=d.get("p"))
         if journal.BOOK == "paper":  # paper: the paper book's own fills are the window (below); the exchange holds none of it
             api_pos = None
         else:
@@ -1028,6 +1043,8 @@ class Auto:
         g = group_of(book, self.n_bets(slug))
         if g and not journal.window_real(slug)["n"] and journal.window_real(slug, only="s2")["n"]:
             g = None  # the exchange nets S2 real's separate $2 bet into this book: with no martingale fill yet, the window is fresh
+        if s.get("mg_own") is True and journal.BOOK != "paper":
+            g = None  # mg_own: the exchange's book also holds the owner's own shares; only Auto's logged fills are Auto's window
         mine = journal.window_real(slug)  # our own fills, logged the moment they filled: the exchange's book can lag seconds
         if mine["n"] and now - (mine.get("last_at") or 0) < self.wait(s, now):
             return self.say(f"waiting: {self.wait(s, now):.0f} s between bets (odds moved {self.move(now):.0f}c in {MOVE_WIN:.0f} s)", p=d.get("p"))
@@ -1047,7 +1064,10 @@ class Auto:
         if not q.get("live") or not (plan.get("qty") or 0) > 0:
             return self.say(f"no order: {plan.get('why_none') or 'nothing to buy at the price'}")
         ps = d["p"] if side == "Up" else 1 - d["p"]
-        r = trade.place({"rule": "edge", "slug": slug, "side": side, "action": "BUY", "qty": plan["qty"], "limit": plan["limit"],
+        lim = dec_cap(s, ask, plan["limit"], q.get("tick") or 0.01)
+        if fin(plan.get("best")) and plan["best"] > lim + 1e-9:
+            self.say(f"{side} rose from {ask * 100:.0f}c to {plan['best'] * 100:.0f}c since the decision: limit kept at {lim * 100:.0f}c")
+        r = trade.place({"rule": "edge", "dec_ask": ask, "slug": slug, "side": side, "action": "BUY", "qty": plan["qty"], "limit": lim,
                          "nonce": f"srv-{os.urandom(6).hex()}", "strategy": "martingale", "auto": True, "server": True, "model_p": ps, "price": plan.get("best"), "lat": self.lat(slug)})
         last = {"slug": slug, "side": side, "stake": nx["stake"], "step": nx.get("step"), "sure": bool(nx.get("sure")),
                 "filled": r.get("filled"), "avg": r.get("avg"), "usd": r.get("usd"), "error": r.get("error"), "at": round(now, 1)}
@@ -1297,7 +1317,7 @@ class Auto:
         the rule would have skipped it, so the daily export can score the rule against what Auto really did."""
         try:
             sides = [e["side"] for e in journal._events() if e.get("ev") == "fill" and e.get("book") == journal.BOOK and e.get("slug") == slug
-                     and e.get("action") == "BUY" and e.get("strategy") not in ("s2", "coinauto")]
+                     and e.get("action") == "BUY" and e.get("strategy") not in ("s2", "coinauto", "late99", "ddown")]
             n = sum(1 for a, b in zip(sides, sides[1:]) if a != b) + (1 if sides and sides[-1] != side else 0)  # this switch's number
             z = window_z(inp)
             zs = z if side == "Up" else -z if fin(z) else None
@@ -1858,8 +1878,8 @@ class Auto:
         plan = q.get("plan") or {}
         if not q.get("live") or not (plan.get("qty") or 0) > 0:
             return self.say(f"instant {side}: no order, {plan.get('why_none') or 'nothing to buy at the price'}")
-        lim = min(plan["limit"], INST_MAX + 0.01)  # never pay more than 66c for the instant bet
-        r = trade.place({"rule": "instant", "slug": slug, "side": side, "action": "BUY", "qty": plan["qty"], "limit": lim, "nonce": f"srv-{os.urandom(6).hex()}",
+        lim = dec_cap(s, ask, min(plan["limit"], INST_MAX + 0.01), q.get("tick") or 0.01)  # never pay more than 66c for the instant bet, nor more than the decision's ask + slip
+        r = trade.place({"rule": "instant", "dec_ask": ask, "slug": slug, "side": side, "action": "BUY", "qty": plan["qty"], "limit": lim, "nonce": f"srv-{os.urandom(6).hex()}",
                          "strategy": "martingale", "auto": True, "server": True, "price": plan.get("best"), "lat": self.lat(slug)})
         last = {"slug": slug, "side": side, "stake": stake, "step": 1, "instant": True, "filled": r.get("filled"), "avg": r.get("avg"),
                 "usd": r.get("usd"), "error": r.get("error"), "at": round(now, 1)}

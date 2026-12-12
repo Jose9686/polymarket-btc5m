@@ -68,5 +68,23 @@ class BookTests(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(d)), ["btcwhales_2099-01-01.jsonl", "other.jsonl"])
 
 
+class Rolling(unittest.TestCase):
+    def test_spans_sizes_and_history_reload(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = bw.Book(d)
+            old = NOW - 50 * 60_000  # 50 minutes ago: in 1h and 1d, not in 15m/30m
+            b.add("coinbase", [(old, "sell", 300000.0, 50000.0, 6.0)])
+            b.add("coinbase", [(NOW, "buy", 600000.0, 50000.0, 12.0)])
+            b.tick(NOW + 1000)  # closes the $600K buy (the $300K sell closed when the side changed)
+            r = b.rolling(NOW + 1000, 250000)
+            self.assertEqual((r["15m"]["wbuy"], r["15m"]["wsell"]), (600000, 0))
+            self.assertEqual((r["1h"]["wbuy"], r["1h"]["wsell"]), (600000, 300000))
+            self.assertEqual(r["1d"]["buy"], 600000)
+            self.assertEqual(b.rolling(NOW + 1000, 500000)["1h"]["wsell"], 0)  # the $300K sell is under $500K
+            b2 = bw.Book(d)  # a restart refills the whale sums from the day file
+            b2.load_history(now=(NOW + 2000) / 1000)
+            self.assertEqual(b2.rolling(NOW + 2000, 250000)["1h"]["wsell"], 300000)
+
+
 if __name__ == "__main__":
     unittest.main()

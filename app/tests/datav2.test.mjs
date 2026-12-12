@@ -9,13 +9,13 @@ import { summarizeHolders, normTrade } from '../js/whales.js';
 const C = '0x4e515f456976598fea86fe068006d44065dd6533c040d05c8e0c4f71740c3c10';
 const T1 = '7923560348339772479530086583698710507147834028015761458813986733560928447826', T0 = '12564311267658598123035974299034711777168049201770750131022080225441176843810';
 const PAGE1 = { data: [
-  { proxy_wallet: '0x01221b892f9cabd56affeb786653f3f3f102fba5', side: 'SELL', token_id: T1, condition_id: C, size: 2.08, price: 0.99, timestamp: 1794983102, outcome: 'Down', outcome_index: 1, name: 'trader7', pseudonym: 'trader8', transaction_hash: '0x8625f2a824fede00fc2464bc5a27c51d9e81017dadaef4970b776436f6832788' },
-  { proxy_wallet: '0x3836a4709dbd18ecaf2b242aeffd90389649918d', side: 'SELL', token_id: T1, condition_id: C, size: 5.08, price: 0.99, timestamp: 1794983090, outcome: 'Down', outcome_index: 1, name: 'trader9', pseudonym: 'trader10', transaction_hash: '0xc4bf' },
+  { proxy_wallet: '0x01221b892f9cabd56affeb786653f3f3f102fba5', side: 'SELL', token_id: T1, condition_id: C, size: 2.08, price: 0.99, timestamp: 1794983102, outcome: 'Down', outcome_index: 1, name: 'trader2', pseudonym: 'trader3', transaction_hash: '0x8625f2a824fede00fc2464bc5a27c51d9e81017dadaef4970b776436f6832788' },
+  { proxy_wallet: '0x3836a4709dbd18ecaf2b242aeffd90389649918d', side: 'SELL', token_id: T1, condition_id: C, size: 5.08, price: 0.99, timestamp: 1794983090, outcome: 'Down', outcome_index: 1, name: 'x', pseudonym: 'trader4', transaction_hash: '0xc4bf' },
 ], pagination: { limit: 2, offset: 0, has_more: true, next_cursor: 'eyJkYXRh' } };
 const PAGE2 = { data: [{ proxy_wallet: '0xadcd5faaef36fe7805393d81e938dc590bde1da7', side: 'SELL', token_id: T1, condition_id: C, size: 16.12, price: 0.99, timestamp: 1794983080, outcome: 'Down', outcome_index: 1, transaction_hash: '0xaa' }],
   pagination: { limit: 500, offset: 2, has_more: false, next_cursor: null } };
 const HOLDERS = { data: [
-  { token_id: T0, holders: [{ proxy_wallet: '0x9aeaa90ef8a96fa61f15955031eccf2fc6a1d8a4', token_id: T0, pseudonym: 'trader11', amount: 2079.622281, outcome_index: 0, name: 'trader12' }] },
+  { token_id: T0, holders: [{ proxy_wallet: '0x9aeaa90ef8a96fa61f15955031eccf2fc6a1d8a4', token_id: T0, pseudonym: 'trader5', amount: 2079.622281, outcome_index: 0, name: 'trader6' }] },
   { token_id: T1, holders: [{ proxy_wallet: '0x5f006a1474504aeeadb96406bf5fa58871167cd8', token_id: T1, pseudonym: '', amount: 327.837504, outcome_index: 1, name: '' }] },
 ] };
 

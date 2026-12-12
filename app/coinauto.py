@@ -99,11 +99,16 @@ def enabled(s, coin):
     return bool(s.get("ca_live")) and coin in markets.OTHERS and (s.get("ca_markets") or {}).get(coin) is True
 
 
-def day_state(now=None, rows=None):
+def book_of(s):
+    """The journal book coinauto trades in: "paper" while its own Paper switch (ca_paper) is on, else "real"."""
+    return "paper" if (s or {}).get("ca_paper") is True else "real"
+
+
+def day_state(now=None, rows=None, book="real"):
     now = now or time.time()
     rows = rows if rows is not None else journal.bets(now=now)
     d = journal.day_of(now)
-    mine = [b for b in rows if b["book"] == "real" and b.get("strategy") == "coinauto"]
+    mine = [b for b in rows if b["book"] == book and b.get("strategy") == "coinauto"]
     closed = [b for b in mine if b["pnl"] is not None and b["closed_at"] and journal.day_of(b["closed_at"]) == d]
     open_ = [b for b in mine if b["pnl"] is None]
     return {"day": d, "pnl": round(sum(b["pnl"] for b in closed), 2), "n": len(closed),
@@ -112,12 +117,12 @@ def day_state(now=None, rows=None):
 
 
 def room(s, now=None, rows=None):
-    st = day_state(now, rows)
+    st = day_state(now, rows, book_of(s))
     return round(cap_of(s) + min(0.0, st["pnl"]) - st["open_usd"], 2), st
 
 
-def has_bet(slug, events=None):
-    return any(e.get("ev") == "fill" and e.get("book") == "real" and e.get("slug") == slug and e.get("strategy") == "coinauto"
+def has_bet(slug, events=None, book="real"):
+    return any(e.get("ev") == "fill" and e.get("book") == book and e.get("slug") == slug and e.get("strategy") == "coinauto"
                and e.get("action") == "BUY" for e in (events if events is not None else journal._events()))
 
 
@@ -140,7 +145,7 @@ def check_order(req, s, qty, limit, slug, now):
         raise trade.Refused(f"coinauto never pays over {RULE['hi'] * 100:.0f}c")
     if qty * limit > stake_of(s) + 0.01:
         raise trade.Refused(f"coinauto order ${qty * limit:.2f} is over its ${stake_of(s):.2f} stake")
-    if has_bet(slug):
+    if has_bet(slug, book=book_of(s)):
         raise trade.Refused("coinauto already bought this window")
     left, st = room(s, now)
     if st["lost"] >= RULE["halt"]:
@@ -317,9 +322,9 @@ class Runner:
             self.done.add(slug)
             return self.say(coin, f"day cap reached (${cap_of(s):.0f})")
         self.next_at = now + 1.1
-        q = trade.quote({"slug": slug, "side": side, "action": "BUY", "usd": stake, "market": True})
+        q = trade.quote({"slug": slug, "side": side, "action": "BUY", "usd": stake, "market": True, "server": True, "strategy": "coinauto", "fast": True})
         plan, tick, mq = q.get("plan") or {}, q.get("tick") or 0.01, q.get("min_qty") or 1.0
-        if not q.get("live") or not (plan.get("qty") or 0) > 0:
+        if not (q.get("live") or s.get("ca_paper") is True) or not (plan.get("qty") or 0) > 0:
             return self.say(coin, f"{side}: no order, {plan.get('why_none') or 'nothing to buy at the price'}", z=z)
         limit = min(plan["limit"], trade.floor_to(RULE["hi"] + EPS, tick))
         qty = min(plan["qty"], trade.floor_to(stake / limit + EPS, mq))
@@ -331,16 +336,17 @@ class Runner:
         if r.get("http") == -1 or r.get("filled"):  # filled, or no answer (it MAY have filled): never a second order here
             self.done.add(slug)
         if r.get("filled"):
-            return self.say(coin, f"bought {r['filled']:.2f} {side} at {r['avg'] * 100:.0f}c = ${r['usd']:.2f}", z=z)
+            return self.say(coin, f"{'PAPER ' if r.get('paper') else ''}bought {r['filled']:.2f} {side} at {r['avg'] * 100:.0f}c = ${r['usd']:.2f}", z=z)
         return self.say(coin, f"{side}: not filled, {r.get('error') or 'the price moved'}", z=z)
 
     def step(self):
         now = self.clock()
         s = trade.settings()
         import account
-        on = bool(s.get("ca_live") and s.get("live") and account.configured())
+        paper = s.get("ca_paper") is True  # paper needs no key and no live switch: nothing is ever sent
+        on = bool(s.get("ca_live") and (paper or (s.get("live") and account.configured())))
         with self.lock:
-            self.status["on"] = on
+            self.status["on"], self.status["paper"] = on, paper
             self.status["stake"], self.status["cap"] = stake_of(s), cap_of(s)
         for coin in markets.OTHERS:
             if not on or not enabled(s, coin):
@@ -385,7 +391,7 @@ def status(now=None):
     try:
         s = trade.settings()
         left, st = room(s, now)
-        out.update({"today": st, "room": left, "stake": stake_of(s), "cap": cap_of(s), "ca_live": bool(s.get("ca_live")),
+        out.update({"today": st, "room": left, "ca_paper": s.get("ca_paper") is True, "book": book_of(s), "stake": stake_of(s), "cap": cap_of(s), "ca_live": bool(s.get("ca_live")),
                     "ca_markets": s.get("ca_markets"), "list": {c: markets.MARKETS[c]["name"] for c in markets.OTHERS}})
     except Exception as e:
         out["today_error"] = type(e).__name__

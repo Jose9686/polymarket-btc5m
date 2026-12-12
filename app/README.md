@@ -260,3 +260,13 @@ The math tests check RSI against the published StockCharts/Wilder table and ever
 an independent NumPy implementation on real Polymarket trades (the desk's cached Data API rows).
 Incremental updates are checked to equal a full recompute for every indicator. The browser test
 drives the real page in Chromium with Polymarket's API and WebSocket answered from real trade data.
+
+## Chop score (chop.py, chopscore.py, js/chopline.js), 2026-12-12
+
+The window view's line under the price: how choppy BTC is (chop 1-5 from the efficiency ratio of the last 5 minutes on
+10-second steps: 1 = a straight run, 5 = back and forth), trend up/down/mixed/choppy, size of moves 1-5 (1-second
+volatility), BTC's move over 5 minutes and 1 hour in percent, crossings of the window's target and the window's range.
+Quintile cuts from 64,575 Binance windows May 1-Dec 11 (research/chop_calibrate.py, research/chop_calibration.md).
+GET /api/chop. Every window is logged to <cache>/chop_windows.jsonl (readouts at 0:00, 1:00 ... 4:00 and 5:00), exported
+by cloud ops (raw/ and each window's "chop" in windows.jsonl.gz). research/rdata/winfilter.py labels history the same
+way (chop_open, move_open, vol_open known before the window; chop after). Info only: no trading code reads it.

@@ -89,6 +89,15 @@
   </section>
 
   <section class="card">
+    <h2>Longer view: last 15 min, 30 min, 1 hour, 1 day</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Span</th><th>Whales</th><th class="r">Whale buy</th><th class="r">Whale sell</th><th class="r">All buy</th><th class="r">All sell</th></tr></thead>
+      <tbody id="x-roll"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+    <div id="x-roll-note" class="muted" style="font-size:12px;margin-top:6px">Rolling: counted back from now, minute by minute, across window boundaries. Same sizes and the same 1.2× rule as the window verdict.</div>
+  </section>
+
+  <section class="card">
     <h2>Rate per second</h2>
     <div class="tot">
       <div class="box"><div class="lbl">Whale buying, last 30 s</div><div id="x-rbuy" class="big up">—</div><div id="x-rbuy-all" class="sub muted">—</div></div>
@@ -130,20 +139,18 @@
   </section>
 
   <details class="card explain" id="explain" open>
-    <summary>What the whale line on the window view means</summary>
-    <p>On the window view you see a line like:<br><code>🐋 Whales ≥$500: Up $702 · Down $7.3K this window · last 30 s Up $0 · Down $0</code></p>
+    <summary>What the two whale lines on the window view mean</summary>
+    <p>The window view shows two short lines:<br><code>🐋 Polymarket whales: BEARISH 🔴</code><br><code>🐳 Bitcoin whales: BULLISH 🟢 this window · 15m 🟢 · 30m ⚪ · 1h 🔴 · 1 day 🔴</code></p>
     <ul>
-      <li><b>Whale</b> = one trade of <b>$500 or more</b> on polymarket.com's Bitcoin Up/Down market for this 5-minute window.
-        That is the big international exchange, not the Polymarket US app you bet on. Same question, different crowd.</li>
-      <li><b>Up $702</b> = whales put $702 behind <span class="up">Up</span> this window, by <i>buying Up</i> or <i>selling Down</i>
-        (selling Down is the same bet as buying Up).</li>
-      <li><b>Down $7.3K</b> = $7,300 behind <span class="down">Down</span>, by buying Down or selling Up.</li>
-      <li><b>last 30 s</b> = the same two numbers, counting only the last 30 seconds, so you can see what they are doing right now.
-        <b>$0 · $0</b> means no whale traded in the last 30 seconds.</li>
-      <li>The line turns <span class="up">green</span> or <span class="down">red</span> by the side whales lean to (last 30 s first, else the whole window).</li>
+      <li><b>🐋 Polymarket whales</b> = bets of <b>$500 or more</b> on polymarket.com's Bitcoin Up/Down market this window (the big international
+        site, not the Polymarket US app you bet on). Buying Up or selling Down is money behind <span class="up">Up</span>; buying Down or selling Up is behind <span class="down">Down</span>.</li>
+      <li><b>🐳 Bitcoin whales</b> = orders of $250K or more of Bitcoin itself on the exchanges this window (top half of this page).
+        After it, one dot each for the last 15 min, 30 min, 1 hour and 1 day, counted back from now across windows:
+        🟢 bullish, 🔴 bearish, ⚪ mixed, – no whale orders.</li>
+      <li><b class="up">BULLISH</b> = at least 1.2 times more whale money on Up (or on buying) than on Down (or selling) so far this window.
+        <b class="down">BEARISH</b> = the reverse. <b>MIXED</b> = closer than that. <b>no big trades yet</b> = no whale has traded this window.</li>
     </ul>
-    <p>So the example says: this window, whales bet about ten times more on Down than on Up, and they have been quiet for the last 30 seconds.
-      Below is the same thing trade by trade, with who made each trade.</p>
+    <p>Below is every Polymarket whale trade behind that verdict, with who made it.</p>
   </details>
 
   <section class="card">
